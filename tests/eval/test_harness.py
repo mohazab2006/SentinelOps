@@ -21,6 +21,7 @@ from sentinelops.eval.harness import (
     summarize,
 )
 from sentinelops.policy import Preset, ScriptedApprover, build_policy
+from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario, generate
 from sentinelops.sim.actions import Action, ActionKind
 from sentinelops.sim.env import FAILURE_CAUSES, DnsEnv
@@ -64,8 +65,8 @@ def restart_lon1_at(tick: int) -> ScriptedAgent:
 # --------------------------------------------------------------------- registry
 
 
-def test_registry_names_the_baselines() -> None:
-    assert set(AGENTS) == {"noop", "rules"}
+def test_registry_names_the_baselines_and_sentinelops() -> None:
+    assert set(AGENTS) == {"noop", "rules", "sentinel"}
 
 
 def test_make_agent_returns_a_fresh_instance_each_time() -> None:
@@ -270,3 +271,21 @@ def run_episode_with(preset: Preset, approver: ScriptedApprover | None) -> RunRe
         approver=approver,
     )
     return summarize(CRASH, "scripted", env)
+
+
+class _ToldPolicy(NoOpAgent):
+    """Records the policy the harness passes in."""
+
+    def __init__(self) -> None:
+        self.told: list[RuleSet | None] = []
+
+    def use_policy(self, policy: RuleSet | None) -> None:
+        self.told.append(policy)
+
+
+def test_a_policy_aware_agent_is_told_the_policy() -> None:
+    policy = build_policy(Preset.BALANCED, topology=TOPO)
+    agent = _ToldPolicy()
+    simulate(CRASH, agent, TOPO, policy=policy)
+    simulate(CRASH, agent, TOPO)
+    assert agent.told == [policy, None]

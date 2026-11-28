@@ -87,6 +87,35 @@ flowchart LR
 - **Escalate** produces a handoff report for an engineer when the agent cannot
   or may not fix the problem itself.
 
+Each alerting site gets an **incident** that moves through these phases
+(`agent/incident.py`), with every step and its reason kept for the console and
+the handoff report:
+
+```mermaid
+stateDiagram-v2
+  [*] --> Diagnosing: alert persists
+  Diagnosing --> Planning: confident, or probing stops paying
+  Planning --> Planning: waiting is best (plan again later)
+  Planning --> AwaitingApproval: action needs approval
+  Planning --> Executing
+  AwaitingApproval --> Executing: approved
+  AwaitingApproval --> Planning: rejected
+  Executing --> Verifying: fix succeeded
+  Executing --> Restoring: site withdrawn
+  Executing --> Diagnosing: action failed
+  Verifying --> Resolved: checks pass
+  Verifying --> Diagnosing: checks fail
+  Restoring --> Resolved: back at 100% and healthy
+  Planning --> Resolved: site went quiet
+  Restoring --> Escalated: restores keep rolling back
+  Diagnosing --> Escalated: fixes keep failing
+```
+
+A rate limit is a mitigation rather than a fix, so the agent keeps it and
+watches the site, lifting it once the site is quiet. A withdrawn site is
+repaired while it is out if the plan says so, then brought back gradually. A
+fault that returns soon after a fix is not given the same fix again.
+
 ## Module map
 
 All code lives in the `sentinelops` package under `src/`.

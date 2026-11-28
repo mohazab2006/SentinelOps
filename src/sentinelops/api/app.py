@@ -25,6 +25,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 
 from sentinelops import __version__
+from sentinelops.agent.sentinel import ALERT_PERSISTENCE, ALERT_THRESHOLD, HEALTHY_SEEDS
 from sentinelops.api.schemas import (
     ErrorMessage,
     Options,
@@ -45,23 +46,6 @@ from sentinelops.scenarios.families import DEFAULT_HORIZON
 from sentinelops.sim.env import DnsEnv
 from sentinelops.sim.telemetry import Observation, SiteTelemetry
 from sentinelops.sim.topology import SiteId, Topology, default_topology
-
-ALERT_THRESHOLD = 0.5523
-"""Detector score at which a site alerts: the best-F1 threshold that
-``sentinelops report-detection`` tunes on tune seeds 100-105 with the default
-detector (seed 0, healthy seeds 0-4). Frozen before any test-split run."""
-
-ALERT_PERSISTENCE = 10
-"""Consecutive above-threshold ticks before a site turns to ``"alert"``.
-
-One window over the threshold is often noise: measured on tune seeds 100-101
-of every single-fault family, 1.24% of healthy site-ticks cross it. Requiring
-10 in a row cuts that to 0.02%, misses no faulty site, and delays detection by
-a median of 9 ticks (90th percentile 83). Single crossings show as ``"watch"``.
-"""
-
-HEALTHY_SEEDS = range(5)
-"""Fault-free runs the default detector is fitted on."""
 
 VISIBLE_EVENTS = frozenset({"action", "probe_started", "probe_result"})
 """Event-log entries an operator could see; fault events are ground truth."""

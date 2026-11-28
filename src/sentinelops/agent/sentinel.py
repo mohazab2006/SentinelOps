@@ -1,0 +1,644 @@
+"""The SentinelOps agent: detection, diagnosis, planning and recovery in one loop.
+
+Every tick the agent
+
+1. reads its actions' status updates and finished probes;
+2. scores every site with the anomaly detector and opens an incident on a site
+   that alerts :data:`ALERT_PERSISTENCE` ticks
+   in a row;
+3. advances each open incident (see :mod:`sentinelops.agent.incident`):
+
+   * **diagnosing** - Bayesian-network posterior from the site's latest
+     window plus the incident's probes; it asks for the probe with the most
+     information per second until it is confident or probing stops paying;
+   * **planning** - every incident that is due is planned together
+     (:func:`~sentinelops.plan.ranking.plan_incidents`), using the policy at
+     the simulated time, and the best action not already tried is sent;
+     waiting is a valid choice, and the incident is planned again later;
+   * **awaiting approval / executing** - follows the action's status;
+     a failed action sends the incident back to diagnosis (a failed restart
+     is itself a clue), a blocked or rejected one back to planning;
+   * **verifying** - the recovery checklist watches the site after a fix;
+   * **restoring** - a withdrawn site is repaired if the plan says so, then
+     brought back by a gradual restore that rolls back if it is still broken.
+
+The environment enforces the policy (it blocks actions and holds them for
+approval), so the agent only uses the policy to plan well: it does not rank
+actions that would be blocked and counts the approval delay in their cost.
+Everything the agent did and why is kept in :attr:`SentinelAgent.incidents`.
+"""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+
+from sentinelops.agent.incident import FINAL_PHASES, IncidentPhase, IncidentRecord
+from sentinelops.detect.features import WindowFeaturizer, to_matrix
+from sentinelops.detect.isolation import IsolationDetector, healthy_windows
+from sentinelops.diagnose.bn import DiagnosisNetwork, IntArray, fit_network
+from sentinelops.diagnose.inference import posterior
+from sentinelops.diagnose.probing import next_probe
+from sentinelops.eval.dataset import build_dataset
+from sentinelops.eval.splits import Split, split_of
+from sentinelops.plan.forecast import (
+    DEFAULT_RESTORE_AFTER,
+    ForecastConfig,
+    NetworkEstimate,
+    RunningAction,
+)
+from sentinelops.plan.ranking import (
+    DEFAULT_DEADLINE_TICKS,
+    Incident,
+    IncidentPlan,
+    RankingConfig,
+    plan_incidents,
+)
+from sentinelops.policy.rules import RuleSet
+from sentinelops.scenarios import FAMILIES, generate
+from sentinelops.sim.actions import (
+    ROUTING_CONVERGENCE_TICKS,
+    Action,
+    ActionKind,
+    ActionStatus,
+    ActionUpdate,
+)
+from sentinelops.sim.probes import ProbeRequest
+from sentinelops.sim.telemetry import Observation
+from sentinelops.sim.topology import SiteId, Topology, default_topology
+from sentinelops.verify.checklist import SiteVerifier, VerifyStatus
+from sentinelops.verify.restore import GradualRestore, RestorePhase
+
+ALERT_THRESHOLD = 0.5523
+"""Detector score at which a site alerts: the best-F1 threshold that
+``sentinelops report-detection`` tunes on tune seeds 100-105 with the default
+detector (seed 0, healthy seeds 0-4). Frozen before any test-split run."""
+
+ALERT_PERSISTENCE = 10
+"""Consecutive above-threshold ticks before a site alerts (opens an incident).
+
+One window over the threshold is often noise: measured on tune seeds 100-101
+of every single-fault family, 1.24% of healthy site-ticks cross it. Requiring
+10 in a row cuts that to 0.02%, misses no faulty site, and delays detection by
+a median of 9 ticks (90th percentile 83).
+"""
+
+HEALTHY_SEEDS = range(5)
+"""Fault-free runs the default detector is fitted on."""
+
+TRAIN_SEEDS = range(10)
+"""Train-split seeds per family the default diagnosis network is fitted on."""
+
+_FAILED = frozenset({ActionStatus.FAILED, ActionStatus.BLOCKED, ActionStatus.REJECTED})
+_FINAL = _FAILED | {ActionStatus.SUCCEEDED}
+_ROUTING = frozenset({ActionKind.WITHDRAW, ActionKind.RESTORE})
+_REPAIRS = frozenset({ActionKind.RESTART, ActionKind.REQUEST_REPAIR})
+
+
+def _kind(action: Action | None) -> ActionKind | None:
+    return None if action is None else action.kind
+
+
+@dataclass(frozen=True, slots=True)
+class SentinelModels:
+    """The two learned models the agent runs on.
+
+    Attributes:
+        detector: Fitted anomaly detector (scores site windows).
+        network: Fitted diagnosis network.
+    """
+
+    detector: IsolationDetector
+    network: DiagnosisNetwork
+
+
+def fit_models(
+    topology: Topology,
+    *,
+    healthy_seeds: Iterable[int] = HEALTHY_SEEDS,
+    train_seeds: Iterable[int] = TRAIN_SEEDS,
+    families: Sequence[str] = FAMILIES,
+) -> SentinelModels:
+    """Fit the detector on fault-free runs and the network on labelled train runs.
+
+    Args:
+        topology: The network.
+        healthy_seeds: Fault-free runs for the detector.
+        train_seeds: Train-split seeds, per family, for the network.
+        families: Scenario families the network learns from.
+
+    Raises:
+        ValueError: If a train seed is outside the train split (the tune and
+            test runs must never be learned from).
+    """
+    seeds = list(train_seeds)
+    outside = [seed for seed in seeds if split_of(seed) is not Split.TRAIN]
+    if outside:
+        raise ValueError(f"seeds {outside} are not in the train split")
+    detector = IsolationDetector(seed=0).fit(healthy_windows(topology, healthy_seeds))
+    scenarios = [generate(family, seed, topology) for family in families for seed in seeds]
+    return SentinelModels(detector, fit_network(build_dataset(scenarios, topology)))
+
+
+@functools.cache
+def default_models() -> SentinelModels:
+    """The default models for the default topology, fitted once per process (about 90 s)."""
+    return fit_models(default_topology())
+
+
+@dataclass(frozen=True, slots=True)
+class SentinelConfig:
+    """Settings of the agent's loop.
+
+    Attributes:
+        threshold: Detector score at which a site alerts.
+        persistence: Alerting ticks in a row that open an incident.
+        quiet_ticks: A diagnosing or waiting incident whose site has not
+            alerted for this long is resolved (a false alarm, or a fault that
+            passed by itself).
+        replan_ticks: How long to wait before planning again after choosing to wait.
+        max_attempts: Failed fixes (failed actions or failed verifications)
+            before the incident is escalated to a human.
+        restore_after: Ticks to wait, once nothing is left to fix on a
+            withdrawn site, before bringing it back.
+        recurrence_ticks: An incident that opens on a site this soon after the
+            previous one there was resolved, and is diagnosed as the same fault,
+            does not repeat the restarts and repairs that resolved it: they did
+            not hold.
+        restore_backoff: Wait after the first rolled-back restore; it doubles
+            after each later one.
+        max_restores: Rolled-back restores before the incident is escalated.
+        deadline_ticks: Time an incident is given, for prioritisation.
+        ranking: Action-ranking settings; defaults if ``None``.
+        forecast: Forecast settings; defaults if ``None``.
+
+    Raises:
+        ValueError: If a count is below 1 or a wait is negative.
+    """
+
+    threshold: float = ALERT_THRESHOLD
+    persistence: int = ALERT_PERSISTENCE
+    quiet_ticks: int = 30
+    replan_ticks: int = 30
+    max_attempts: int = 3
+    restore_after: int = DEFAULT_RESTORE_AFTER
+    recurrence_ticks: int = 300
+    restore_backoff: int = 120
+    max_restores: int = 3
+    deadline_ticks: int = DEFAULT_DEADLINE_TICKS
+    ranking: RankingConfig | None = None
+    forecast: ForecastConfig | None = None
+
+    def __post_init__(self) -> None:
+        """Check the counts and waits."""
+        for name in ("persistence", "quiet_ticks", "replan_ticks", "max_attempts", "max_restores"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
+        for name in ("restore_after", "recurrence_ticks", "restore_backoff", "deadline_ticks"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
+
+
+def describe(action: Action) -> str:
+    """A short label such as ``"restart yyz-1"`` or ``"restore lon to 50%"``."""
+    label = f"{action.kind.replace('_', ' ')} {action.target}"
+    if action.kind == ActionKind.RESTORE and action.weight is not None:
+        return f"{label} to {action.weight:.0%}"
+    return label
+
+
+class SentinelAgent:
+    """Detects, diagnoses, plans and recovers incidents (the agent being evaluated).
+
+    Args:
+        models: Fitted detector and network; ``None`` uses :func:`default_models`
+            (fitted on first use, for the default topology).
+        config: Loop settings; defaults if ``None``.
+        policy: The operator policy, used for planning only (the environment
+            enforces it). :func:`~sentinelops.eval.harness.simulate` passes it
+            through :meth:`use_policy`.
+
+    Attributes:
+        incidents: Every incident of the run, in the order opened.
+    """
+
+    name = "sentinel"
+
+    def __init__(
+        self,
+        models: SentinelModels | None = None,
+        config: SentinelConfig | None = None,
+        *,
+        policy: RuleSet | None = None,
+    ) -> None:
+        """Store the settings; call :meth:`reset` before acting."""
+        self._models = models
+        self.config = config or SentinelConfig()
+        self.policy = policy
+        self._topology: Topology | None = None
+        self.incidents: list[IncidentRecord] = []
+
+    def use_policy(self, policy: RuleSet | None) -> None:
+        """Plan with ``policy`` from now on."""
+        self.policy = policy
+
+    def reset(self, topology: Topology) -> None:
+        """Forget the previous run and prepare for ``topology``."""
+        models = self._models or default_models()
+        self._detector = models.detector
+        self._network = models.network
+        self._topology = topology
+        self._featurizer = WindowFeaturizer(topology)
+        self._streak = dict.fromkeys(topology.sites, 0)
+        self._quiet = dict.fromkeys(topology.sites, 0)
+        self._levels: dict[SiteId, IntArray] = {}
+        self.incidents = []
+        self._by_site: dict[SiteId, IncidentRecord] = {}
+        self._human_sites: set[SiteId] = set()  # escalated: left to an engineer
+        self._probing: dict[ProbeRequest, IncidentRecord] = {}
+        self._sent: dict[Action, IncidentRecord] = {}  # sent, no status seen yet
+        self._owners: dict[int, IncidentRecord] = {}  # action id -> incident
+        self._running: dict[int, RunningAction] = {}
+        self._limits: dict[SiteId, float] = {}
+        self._estimate: NetworkEstimate | None = None
+
+    # ------------------------------------------------------------------ the loop
+
+    def act(self, obs: Observation) -> Sequence[Action | ProbeRequest]:
+        """Advance every incident by one tick and return the actions and probes to send.
+
+        Raises:
+            RuntimeError: If called before :meth:`reset`.
+        """
+        if self._topology is None:
+            raise RuntimeError("call reset(topology) before act()")
+        tick = obs.tick
+        for update in obs.action_updates:
+            self._absorb_update(update)
+        for result in obs.probe_results:
+            owner = self._probing.pop(result.request, None)
+            if owner is not None and owner.phase == IncidentPhase.DIAGNOSING:
+                owner.probes.append(result)
+        self._estimate = NetworkEstimate.from_observation(
+            obs,
+            self._topology,
+            limits=self._limits,
+            running=tuple(self._running.values()),
+            previous=self._estimate,
+        )
+        self._detect(obs)
+
+        requests: list[Action | ProbeRequest] = []
+        due: list[IncidentRecord] = []
+        for record in self._open():
+            if record.phase == IncidentPhase.DETECTED:
+                record.move(tick, IncidentPhase.DIAGNOSING, "diagnosing")
+            if record.phase == IncidentPhase.DIAGNOSING:
+                self._diagnose(record, tick, requests)
+            elif record.phase == IncidentPhase.VERIFYING:
+                self._verify(record, obs)
+            elif record.phase == IncidentPhase.RESTORING:
+                self._restore(record, obs, requests, due)
+            if record.phase == IncidentPhase.PLANNING:
+                self._watch(record, tick, requests)
+                if record.open and tick >= record.wait_until:
+                    due.append(record)
+        if due:
+            self._plan(due, obs, requests)
+        return requests
+
+    def _open(self) -> list[IncidentRecord]:
+        return [r for r in self.incidents if r.open]
+
+    def _send(
+        self, record: IncidentRecord, action: Action, requests: list[Action | ProbeRequest]
+    ) -> None:
+        record.action = action
+        self._sent[action] = record
+        requests.append(action)
+
+    # ------------------------------------------------------------------ detection
+
+    def _detect(self, obs: Observation) -> None:
+        vectors = self._featurizer.update(obs)
+        if not vectors:
+            return  # still warming up
+        scores = self._detector.score(to_matrix(list(vectors.values())))
+        levels = self._network.levels(to_matrix(list(vectors.values())))
+        for row, (site, score) in enumerate(zip(vectors, scores.tolist(), strict=True)):
+            self._levels[site] = levels[row]
+            above = score >= self.config.threshold
+            self._streak[site] = self._streak[site] + 1 if above else 0
+            self._quiet[site] = 0 if above else self._quiet[site] + 1
+            if self._streak[site] < self.config.persistence:
+                continue
+            current = self._by_site.get(site)
+            if site in self._human_sites or (current is not None and current.open):
+                continue
+            record = IncidentRecord(
+                len(self.incidents), site, obs.tick, obs.tick + self.config.deadline_ticks
+            )
+            if current is not None and self._recurred(current, obs.tick):
+                record.previous = current
+            self.incidents.append(record)
+            self._by_site[site] = record
+
+    def _recurred(self, previous: IncidentRecord, tick: int) -> bool:
+        """Whether a new incident on ``previous``'s site means its fix did not hold."""
+        resolved = previous.history[-1]
+        return (
+            resolved.phase == IncidentPhase.RESOLVED
+            and bool(previous.fixes)
+            and tick - resolved.tick <= self.config.recurrence_ticks
+        )
+
+    # ------------------------------------------------------------------ phases
+
+    def _diagnose(
+        self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]
+    ) -> None:
+        if record in self._probing.values():
+            return  # one probe at a time; the next choice depends on its outcome
+        if self._quiet[record.site] >= self.config.quiet_ticks:
+            record.move(tick, IncidentPhase.RESOLVED, "site stopped alerting")
+            return
+        assert self._topology is not None
+        belief = posterior(
+            self._network,
+            record.site,
+            self._topology,
+            levels=self._levels.get(record.site),
+            probes=record.probes,
+            exclude_healthy=True,
+        )
+        choice = next_probe(self._network, belief, self._topology, probes_used=len(record.probes))
+        if choice.probe is not None:
+            self._probing[choice.probe] = record
+            requests.append(choice.probe)
+            return
+        record.belief = belief
+        hypothesis, prob = belief.best()
+        record.wait_until = tick
+        record.move(tick, IncidentPhase.PLANNING, f"{hypothesis} ({prob:.0%}, {choice.stop})")
+        previous = record.previous
+        same_cause = (
+            previous is not None
+            and previous.belief is not None
+            and previous.belief.best()[0] == hypothesis
+        )
+        if previous is not None and same_cause:  # the same fault again: its fix did not hold
+            record.tried |= previous.fixes
+            record.note(tick, "same fault soon after a fix; not repeating that fix")
+
+    def _watch(
+        self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]
+    ) -> None:
+        """While planning or waiting, resolve the incident once its site goes quiet.
+
+        A rate limit set for the incident is lifted then: the attack is over.
+        """
+        if record.action is not None or self._quiet[record.site] < self.config.quiet_ticks:
+            return
+        if record.rate_limited and record.site in self._limits:
+            lift = Action(ActionKind.CLEAR_RATE_LIMIT, record.site)
+            self._sent[lift] = record
+            requests.append(lift)
+            record.note(tick, describe(lift))
+        record.move(tick, IncidentPhase.RESOLVED, "site stopped alerting")
+
+    def _verify(self, record: IncidentRecord, obs: Observation) -> None:
+        assert record.verifier is not None
+        status = record.verifier.update(obs.tick, obs.sites[record.site])
+        if status == VerifyStatus.PASSED:
+            record.move(obs.tick, IncidentPhase.RESOLVED, "recovery checklist passed")
+        elif status == VerifyStatus.FAILED:
+            record.verifier = None
+            self._failed_fix(record, obs.tick, "recovery checklist failed")
+
+    def _restore(
+        self,
+        record: IncidentRecord,
+        obs: Observation,
+        requests: list[Action | ProbeRequest],
+        due: list[IncidentRecord],
+    ) -> None:
+        tick = obs.tick
+        if record.action is not None:
+            return  # a fix, restore step or rollback is still under way
+        if record.restore is not None:
+            step = record.restore.update(tick, obs.sites[record.site])
+            if step.phase == RestorePhase.DONE:
+                record.move(tick, IncidentPhase.RESOLVED, "site fully restored and verified")
+            elif step.phase == RestorePhase.ROLLED_BACK:
+                assert step.action is not None
+                self._send(record, step.action, requests)  # withdraw it again
+                record.restore = None
+                record.restores += 1
+                if record.restores >= self.config.max_restores:
+                    self._escalate(record, tick, f"{record.restores} restores rolled back")
+                else:
+                    backoff = self.config.restore_backoff * 2 ** (record.restores - 1)
+                    record.wait_until = tick + backoff
+                    record.note(tick, f"restore rolled back; trying again in {backoff} ticks")
+            elif step.action is not None:
+                self._send(record, step.action, requests)
+            return
+        if tick < record.wait_until:
+            return
+        if record.ready_to_restore or record.restores or record.belief is None:
+            self._start_restore(record, tick, requests)
+        else:
+            due.append(record)  # planned with the others: fix it while out, or bring it back
+
+    def _plan(
+        self,
+        due: list[IncidentRecord],
+        obs: Observation,
+        requests: list[Action | ProbeRequest],
+    ) -> None:
+        assert self._topology is not None and self._estimate is not None
+        for record in due:
+            if record.phase == IncidentPhase.PLANNING:
+                record.belief = posterior(
+                    self._network,
+                    record.site,
+                    self._topology,
+                    levels=self._levels.get(record.site),
+                    probes=record.probes,
+                    exclude_healthy=True,
+                )
+        planned = [r for r in self._open() if r.belief is not None]
+        plans = plan_incidents(
+            self._estimate,
+            [Incident(r.belief, r.deadline) for r in planned if r.belief is not None],
+            self._topology,
+            policy=self.policy,
+            when=obs.calendar,
+            config=self.config.ranking,
+            forecast=self.config.forecast,
+        )
+        by_site = {plan.incident.site: plan for plan in plans}
+        for record in due:
+            self._choose(record, by_site[record.site], obs.tick, requests)
+
+    def _choose(
+        self,
+        record: IncidentRecord,
+        plan: IncidentPlan,
+        tick: int,
+        requests: list[Action | ProbeRequest],
+    ) -> None:
+        withdrawn = record.phase == IncidentPhase.RESTORING
+        # A fix must beat the alternative: waiting, or for a withdrawn site
+        # bringing it back as it is (the agent restores it soon either way).
+        baseline = 0.0  # waiting scores 0
+        if withdrawn:
+            back = [r.score for r in plan.ranking.ranked if _kind(r.action) == ActionKind.RESTORE]
+            baseline = max(back, default=0.0)
+        for ranked in plan.ranking.ranked:  # best first
+            action = ranked.action
+            if ranked.score <= baseline:
+                break
+            if action is None or action in record.tried or (withdrawn and action.kind in _ROUTING):
+                continue
+            self._send(record, action, requests)
+            reason = f"{describe(action)} (saves ~{ranked.reduction:,.0f} failed queries)"
+            if withdrawn:
+                record.note(tick, f"while withdrawn: {reason}")
+            else:
+                record.move(tick, IncidentPhase.EXECUTING, reason)
+            return
+        if withdrawn:
+            record.ready_to_restore = True
+            record.wait_until = tick + self.config.restore_after
+            record.note(
+                tick, f"nothing to fix while out; restoring in {self.config.restore_after} ticks"
+            )
+            return
+        record.wait_until = tick + self.config.replan_ticks
+        if record.history[-1].reason != "waiting is best":
+            record.move(tick, IncidentPhase.PLANNING, "waiting is best")
+
+    def _start_restore(
+        self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]
+    ) -> None:
+        assert self._topology is not None
+        record.restore = GradualRestore(record.site, self._topology)
+        first = record.restore.start(tick).action
+        assert first is not None
+        self._send(record, first, requests)
+        record.note(tick, f"bringing {record.site} back in steps")
+
+    # ------------------------------------------------------------------ action updates
+
+    def _absorb_update(self, update: ActionUpdate) -> None:
+        record = self._owners.get(update.action_id)
+        if record is None:
+            record = self._sent.pop(update.action, None)
+            if record is None:
+                return
+            self._owners[update.action_id] = record
+        record.updates.append(update)
+        self._track(update)
+        if record.phase in FINAL_PHASES or update.action != record.action:
+            return
+        tick, status = update.tick, update.status
+        if record.phase == IncidentPhase.RESTORING:
+            self._restoring_update(record, update)
+        elif status == ActionStatus.PENDING_APPROVAL:
+            if record.phase != IncidentPhase.AWAITING_APPROVAL:
+                record.move(
+                    tick,
+                    IncidentPhase.AWAITING_APPROVAL,
+                    f"{describe(update.action)} needs approval",
+                )
+        elif status == ActionStatus.APPROVED:
+            record.move(tick, IncidentPhase.EXECUTING, "approved")
+        elif status == ActionStatus.SUCCEEDED:
+            record.action = None
+            if update.action.kind in _REPAIRS:
+                record.fixes.add(update.action)
+            label = f"{describe(update.action)} succeeded"
+            if update.action.kind == ActionKind.WITHDRAW:
+                record.wait_until = tick  # plan any fix while it is out right away
+                record.move(tick, IncidentPhase.RESTORING, label)
+            elif update.action.kind == ActionKind.RATE_LIMIT:
+                # A mitigation, not a fix: the attack goes on, so the checklist
+                # can't pass. Keep the limit and watch until the site is quiet.
+                record.rate_limited = True
+                record.tried.add(Action(ActionKind.CLEAR_RATE_LIMIT, record.site))
+                record.wait_until = tick + self.config.replan_ticks
+                record.move(tick, IncidentPhase.PLANNING, f"{label}; watching")
+            else:
+                assert self._topology is not None
+                record.verifier = SiteVerifier(record.site, self._topology, tick + 1)
+                record.move(tick, IncidentPhase.VERIFYING, label)
+        elif status in _FAILED:
+            record.action = None
+            record.tried.add(update.action)
+            label = f"{describe(update.action)} {status.replace('_', ' ')}"
+            if status == ActionStatus.FAILED:
+                self._failed_fix(record, tick, label)
+            else:
+                record.wait_until = tick
+                record.move(tick, IncidentPhase.PLANNING, label)
+
+    def _restoring_update(self, record: IncidentRecord, update: ActionUpdate) -> None:
+        """A fix, restore step or rollback of a withdrawn site changed status."""
+        status, tick = update.status, update.tick
+        if status not in _FINAL:
+            return
+        record.action = None
+        if status == ActionStatus.SUCCEEDED:
+            if update.action.kind not in _ROUTING:
+                record.ready_to_restore = True
+                record.wait_until = tick + self.config.restore_after
+            return
+        if update.action.kind in _ROUTING:
+            # The site can't be moved (restore or rollback refused): a human must look.
+            self._escalate(record, tick, f"{describe(update.action)} {status.replace('_', ' ')}")
+            return
+        record.tried.add(update.action)
+        record.attempts += int(status == ActionStatus.FAILED)
+        if record.attempts >= self.config.max_attempts:
+            self._escalate(record, tick, f"{record.attempts} fixes failed")
+
+    def _track(self, update: ActionUpdate) -> None:
+        """Keep the running actions and rate limits the planner's estimate needs."""
+        action = update.action
+        if update.status == ActionStatus.RUNNING:
+            self._running[update.action_id] = RunningAction(
+                action, update.tick + self._duration(action)
+            )
+        elif update.status in _FINAL:
+            self._running.pop(update.action_id, None)
+        if update.status == ActionStatus.SUCCEEDED:
+            site = SiteId(action.target)
+            if action.kind == ActionKind.RATE_LIMIT and action.limit_qps is not None:
+                self._limits[site] = action.limit_qps
+            elif action.kind == ActionKind.CLEAR_RATE_LIMIT:
+                self._limits.pop(site, None)
+
+    def _duration(self, action: Action) -> int:
+        forecast = self.config.forecast or ForecastConfig()
+        if action.kind == ActionKind.RESTART:
+            return forecast.restart_ticks
+        if action.kind == ActionKind.REQUEST_REPAIR:
+            return forecast.repair_ticks
+        if action.kind in _ROUTING:
+            return ROUTING_CONVERGENCE_TICKS
+        return 0
+
+    def _failed_fix(self, record: IncidentRecord, tick: int, reason: str) -> None:
+        record.attempts += 1
+        if record.attempts >= self.config.max_attempts:
+            self._escalate(record, tick, f"{reason}; {record.attempts} fixes failed")
+            return
+        record.probes.clear()  # the site has changed: diagnose afresh
+        record.move(tick, IncidentPhase.DIAGNOSING, reason)
+
+    def _escalate(self, record: IncidentRecord, tick: int, reason: str) -> None:
+        record.action = None
+        record.move(tick, IncidentPhase.ESCALATED, reason)
+        self._human_sites.add(record.site)

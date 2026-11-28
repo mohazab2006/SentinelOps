@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
-from sentinelops.agent.base import Agent
+from sentinelops.agent.base import Agent, PolicyAware
 from sentinelops.policy.approvals import ScriptedApprover
 from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario
@@ -40,6 +40,7 @@ AGENTS: Mapping[str, str] = MappingProxyType(
     {
         "noop": "sentinelops.agent.base:NoOpAgent",
         "rules": "sentinelops.baselines.rules_agent:RuleBasedAgent",
+        "sentinel": "sentinelops.agent.sentinel:SentinelAgent",
     }
 )
 """Agents available by name, as ``"module:Class"``; each class takes no arguments."""
@@ -160,6 +161,8 @@ def simulate(
         policy=policy,
         approver=approver,
     )
+    if isinstance(agent, PolicyAware):
+        agent.use_policy(policy)
     agent.reset(topology)
     obs = env.reset()
     while not env.done:

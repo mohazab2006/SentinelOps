@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from sentinelops.policy.rules import RuleSet
 from sentinelops.sim.actions import Action
 from sentinelops.sim.probes import ProbeRequest
 from sentinelops.sim.telemetry import Observation
@@ -36,6 +37,20 @@ class Agent(Protocol):
         An agent that never probes may declare ``Sequence[Action]``; it still
         satisfies this protocol.
         """
+        ...
+
+
+@runtime_checkable
+class PolicyAware(Protocol):
+    """An agent that plans with the operator policy.
+
+    The environment enforces the policy on every agent alike; an agent that
+    implements this is also told the policy, so it can avoid blocked actions
+    and count approval delays when it plans.
+    """
+
+    def use_policy(self, policy: RuleSet | None) -> None:
+        """Plan with ``policy`` from now on (``None``: every action allowed)."""
         ...
 
 

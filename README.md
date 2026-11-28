@@ -59,7 +59,11 @@ failed (each seed fixes the fault, the demand and the monitoring noise):
 ```bash
 uv run sentinelops run --family crash --agent noop --seeds 0-4
 uv run sentinelops run --family crash --agent rules --seeds 0-4
+uv run sentinelops run --family crash --agent sentinel --seeds 0-4
 ```
+
+The `sentinel` agent fits its detector and diagnosis network on train-split
+runs the first time it is used in a process, which takes about a minute and a half.
 
 Families: `crash`, `exhaustion`, `hardware`, `path_loss`, `site_outage`,
 `flood`, `benign_surge`, `mixed`. Add `--events DIR` to save each run's event
