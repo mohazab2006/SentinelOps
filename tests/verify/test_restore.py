@@ -155,6 +155,20 @@ def test_bad_ramps_are_rejected(ramp: tuple[float, ...], message: str) -> None:
         GradualRestore(LON, TOPOLOGY, ramp=ramp)
 
 
+@pytest.mark.parametrize(
+    ("settings", "message"),
+    [
+        ({"hold_ticks": 0}, "required_ticks"),
+        ({"fail_after": 0}, "fail_after"),
+        ({"hold_ticks": 60, "deadline_ticks": 30}, "deadline_ticks"),
+    ],
+)
+def test_bad_step_settings_are_rejected_when_built(settings: dict[str, int], message: str) -> None:
+    # Before, these only failed when the first step's verifier was built, mid-run.
+    with pytest.raises(ValueError, match=message):
+        GradualRestore(LON, TOPOLOGY, **settings)
+
+
 def test_unknown_site_is_rejected() -> None:
     with pytest.raises(ValueError, match="tor"):
         GradualRestore(SiteId("tor"), TOPOLOGY)

@@ -293,8 +293,8 @@ def generate_many(
 
 What an agent sees each tick. Any reading may be `None` (missing), as in real
 monitoring. Whether a site is announcing, and its restore weight, are always
-known exactly. Further fields, such as probe results, are added without
-changing the existing ones.
+known exactly. Fields added later (probe results, the calendar) have defaults, so
+code written against the first contract still works.
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -322,6 +322,8 @@ class Observation:
     sites: Mapping[SiteId, SiteTelemetry]
     servers: Mapping[ServerId, ServerTelemetry]
     action_updates: tuple[ActionUpdate, ...]  # status changes since last tick
+    probe_results: tuple[ProbeResult, ...] = ()  # probes that finished this tick
+    calendar: SimTime = DEFAULT_START  # weekday and time, for maintenance holds
 ```
 
 ### Actions
@@ -371,13 +373,28 @@ The environment takes a list of faults rather than a `Scenario`, so the
 simulator does not depend on the scenario generator. Any object with this
 `Agent` shape, SentinelOps or the baseline, can be run against it.
 
+Agents send probes (`ProbeRequest`) alongside actions; a probe's
+`ProbeResult` arrives in a later observation. With a `policy`, every action
+passes the policy gate first, and approval requests wait in `env.approvals`
+until the `approver` (experiments) or a person (console) answers them.
+
 ```python
 class DnsEnv:
+    approvals: ApprovalBook  # every approval request of the run; rebuilt by reset()
+
     def __init__(
-        self, topology: Topology, faults: Sequence[Fault], horizon: int, seed: int
+        self,
+        topology: Topology,
+        faults: Sequence[Fault],
+        horizon: int,
+        seed: int,
+        config: EnvConfig | None = None,
+        *,
+        policy: RuleSet | None = None,
+        approver: ScriptedApprover | None = None,
     ) -> None: ...
     def reset(self) -> Observation: ...
-    def step(self, actions: Sequence[Action]) -> Observation: ...
+    def step(self, actions: Sequence[Action | ProbeRequest]) -> Observation: ...
     @property
     def done(self) -> bool: ...
 
@@ -386,7 +403,11 @@ class Agent(Protocol):
     name: str
 
     def reset(self, topology: Topology) -> None: ...
-    def act(self, obs: Observation) -> Sequence[Action]: ...
+    def act(self, obs: Observation) -> Sequence[Action | ProbeRequest]: ...
+
+
+class PolicyAware(Protocol):  # agents that plan with the policy are told it
+    def use_policy(self, policy: RuleSet | None) -> None: ...
 ```
 
 ## Ground truth vs observations

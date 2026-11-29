@@ -78,8 +78,10 @@ class GradualRestore:
         limits: Health limits; the checklist defaults if ``None``.
 
     Raises:
-        ValueError: If the site is unknown, or ``ramp`` is empty, not strictly
-            increasing, has a weight outside ``(0, 1]`` or does not end at 1.0.
+        ValueError: If the site is unknown, ``ramp`` is empty, not strictly
+            increasing, has a weight outside ``(0, 1]`` or does not end at 1.0,
+            ``hold_ticks`` or ``fail_after`` is below 1, or ``deadline_ticks``
+            is below ``hold_ticks``.
     """
 
     def __init__(
@@ -105,6 +107,16 @@ class GradualRestore:
             raise ValueError(f"ramp must be strictly increasing, got {weights}")
         if weights[-1] != 1.0:
             raise ValueError(f"ramp must end at 1.0, got {weights}")
+        # Each step builds a SiteVerifier later; build one now so bad settings fail here.
+        SiteVerifier(
+            site,
+            topology,
+            0,
+            required_ticks=hold_ticks,
+            fail_after=fail_after,
+            deadline_ticks=deadline_ticks,
+            limits=limits,
+        )
         self._site = site
         self._topology = topology
         self._ramp = weights
