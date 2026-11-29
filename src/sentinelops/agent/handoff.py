@@ -17,6 +17,7 @@ data for the console, so nothing ever has to parse the Markdown back.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -89,7 +90,8 @@ class HandoffReport:
     Attributes:
         title: e.g. ``"Handoff: Toronto (yyz), likely hardware (87%)"``.
         markdown: The full report for an engineer.
-        data: The same facts as JSON-ready values, for the console.
+        data: The same facts as JSON-ready values, for the console. It is
+            strict JSON: a number that is infinite or NaN becomes ``None``.
     """
 
     title: str
@@ -124,6 +126,20 @@ def _check_state(check: CheckResult) -> str:
 
 def _value(value: float | None) -> str:
     return "missing" if value is None else f"{value:.4g}"
+
+
+def _json_number(value: float | None) -> float | None:
+    """``value`` for the data, with ``inf`` and ``nan`` as ``None``.
+
+    Strict JSON (the console API, the browser's ``JSON.parse``) has no
+    infinity or NaN; the Markdown still shows the real value.
+    """
+    return value if value is None or math.isfinite(value) else None
+
+
+def _one_line(text: str) -> str:
+    """``text`` with line breaks turned into spaces, so it can't break the layout."""
+    return " ".join(text.splitlines())
 
 
 def _validate(inp: HandoffInput, topology: Topology) -> Site:
@@ -169,7 +185,9 @@ def handoff_report(inp: HandoffInput, topology: Topology) -> HandoffReport:
     open_for = inp.tick - inp.opened_tick
 
     def since_opened(tick: int) -> str:
-        return f"t+{format_duration(tick - inp.opened_tick)}"
+        # An event from before the incident opened (e.g. a rate limit set earlier) reads t-mm:ss.
+        delta = tick - inp.opened_tick
+        return f"t+{format_duration(delta)}" if delta >= 0 else f"t-{format_duration(-delta)}"
 
     title = f"Handoff: {site.name} ({site.id}), likely {top_kind} ({_percent(top_probability)})"
     lines = [
@@ -179,7 +197,7 @@ def handoff_report(inp: HandoffInput, topology: Topology) -> HandoffReport:
         "",
         f"- Site: {site.name} ({site.id})",
         f"- Open for: {format_duration(open_for)}",
-        f"- Reason for handoff: {inp.reason}",
+        f"- Reason for handoff: {_one_line(inp.reason)}",
         f"- Most likely fault: {top_kind} ({_percent(top_probability)})",
         "",
         "## Diagnosis",
@@ -216,7 +234,7 @@ def handoff_report(inp: HandoffInput, topology: Topology) -> HandoffReport:
 
     if inp.policy_notes:
         lines += ["", "## Held back by policy", ""]
-        lines += [f"- {_describe(action)}: {why}" for action, why in inp.policy_notes]
+        lines += [f"- {_describe(action)}: {_one_line(why)}" for action, why in inp.policy_notes]
 
     lines += ["", "## Recommended next step", "", recommendation, ""]
 
@@ -245,15 +263,21 @@ def handoff_report(inp: HandoffInput, topology: Topology) -> HandoffReport:
                 "action_id": u.action_id,
                 "kind": str(u.action.kind),
                 "target": u.action.target,
-                "limit_qps": u.action.limit_qps,
-                "weight": u.action.weight,
+                "limit_qps": _json_number(u.action.limit_qps),
+                "weight": _json_number(u.action.weight),
                 "status": str(u.status),
                 "tick": u.tick,
             }
             for u in inp.actions
         ],
         "checks": [
-            {"name": c.name, "value": c.value, "limit": c.limit, "ok": c.ok} for c in inp.checks
+            {
+                "name": c.name,
+                "value": _json_number(c.value),
+                "limit": _json_number(c.limit),
+                "ok": c.ok,
+            }
+            for c in inp.checks
         ],
         "policy_notes": [
             {"kind": str(action.kind), "target": action.target, "reason": why}

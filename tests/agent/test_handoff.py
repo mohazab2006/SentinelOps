@@ -217,6 +217,30 @@ def test_data_is_json_ready_and_matches_the_markdown() -> None:
     assert data["open_for_ticks"] == 125
 
 
+def test_data_is_strict_json_even_with_an_infinite_check() -> None:
+    # The queue check is infinite when a site with no queue has queries waiting.
+    checks = (CheckResult("queue", float("inf"), 0.0, False),)
+    report = handoff_report(evidence(checks=checks), TOPOLOGY)
+    data = json.loads(json.dumps(report.data, allow_nan=False))
+    assert data["checks"] == [{"name": "queue", "value": None, "limit": 0.0, "ok": False}]
+    assert "| queue | inf | 0 | FAILED |" in section(report.markdown, "## Verification")
+
+
+def test_events_before_the_incident_opened_read_t_minus() -> None:
+    limit = Action(ActionKind.RATE_LIMIT, "yyz", limit_qps=500.0)
+    updates = (ActionUpdate(3, limit, ActionStatus.RUNNING, 940),)
+    actions = section(handoff_report(evidence(actions=updates), TOPOLOGY).markdown, "## Actions")
+    assert "| rate_limit yyz (limit 500 qps) | running | t-01:00 |" in actions
+
+
+def test_line_breaks_in_reason_and_notes_do_not_break_the_layout() -> None:
+    notes = ((Action(ActionKind.WITHDRAW, "yyz"), "blocked by\nkeep Toronto up"),)
+    report = handoff_report(evidence(reason="restart failed\ntwice", policy_notes=notes), TOPOLOGY)
+    assert "- Reason for handoff: restart failed twice\n" in report.markdown
+    assert "- withdraw yyz: blocked by keep Toronto up\n" in report.markdown
+    assert report.data["reason"] == "restart failed\ntwice"
+
+
 def test_same_input_gives_identical_output() -> None:
     first = handoff_report(evidence(), TOPOLOGY)
     second = handoff_report(evidence(), TOPOLOGY)
