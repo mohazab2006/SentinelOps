@@ -85,7 +85,13 @@ flowchart LR
 - **Verify** requires recovery checks to hold for several consecutive ticks;
   traffic then returns in steps and is rolled back if errors come back.
 - **Escalate** produces a handoff report for an engineer when the agent cannot
-  or may not fix the problem itself.
+  or may not fix the problem itself (`agent/handoff.py`), built only from the
+  incident's evidence: its probes, action updates, latest checks and the
+  actions the policy held back.
+
+In the console, the person approving is the operator: approval requests appear
+in the Approvals panel, and an answer reaches the simulator before its next
+tick.
 
 Each alerting site gets an **incident** that moves through these phases
 (`agent/incident.py`), with every step and its reason kept for the console and

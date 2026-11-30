@@ -86,12 +86,19 @@ symptoms, probe results or both.
 ### Operations console
 
 The console streams a live run to a globe: each site turns amber when the
-detector flags one window and red once the alert persists.
+detector flags one window and red once the alert persists. Pick a scenario,
+an agent and an autonomy preset: the Incidents panel follows each incident the
+SentinelOps agent opens (diagnosis, chosen action, timeline, and the engineer
+handoff if it escalates), and the Approvals panel shows every action the
+preset holds for a person, with Approve and Reject.
 
 ```bash
 cd web && npm ci && npm run build && cd ..   # build the console once (Node 22)
 uv run sentinelops serve                     # then open http://127.0.0.1:8000
 ```
+
+`serve` fits the agent's models in the background when it starts (about
+90 s); a SentinelOps run started before that says so and waits.
 
 For frontend work, run `uv run sentinelops serve` and `npm run dev` in `web/`
 together; Vite proxies `/api` and `/ws` to the server.

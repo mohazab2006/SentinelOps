@@ -1,6 +1,7 @@
 import { Play, Stop } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
 
+import { label, PRESET_DESCRIPTION } from "../labels";
 import { useConsole } from "../store";
 
 const SPEEDS = [10, 20, 50, 100];
@@ -9,16 +10,6 @@ const field =
   "w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-100 " +
   "outline-none transition-colors focus:border-zinc-500";
 
-const LABELS: Record<string, string> = {
-  path_loss: "path loss",
-  site_outage: "site outage",
-  benign_surge: "benign surge",
-  noop: "no agent",
-  rules: "rule baseline",
-};
-
-const label = (value: string) => LABELS[value] ?? value;
-
 /** Pick a scenario and start or stop its live stream. */
 export function RunControls() {
   const options = useConsole((s) => s.options);
@@ -26,19 +17,20 @@ export function RunControls() {
   const start = useConsole((s) => s.start);
   const stop = useConsole((s) => s.stop);
   const [family, setFamily] = useState("crash");
-  const [agent, setAgent] = useState("noop");
+  const [agent, setAgent] = useState("sentinel");
+  const [preset, setPreset] = useState("balanced");
   const [seed, setSeed] = useState("100");
   const [speed, setSpeed] = useState(20);
 
   // Plain digits only: "1e30" is an integer to JavaScript but not to the server.
   const seedValid = /^\d{1,9}$/.test(seed);
   const seedNumber = Number(seed);
-  const running = phase === "live" || phase === "connecting";
+  const running = phase === "live" || phase === "connecting" || phase === "preparing";
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (running) stop();
-    else if (seedValid) start({ family, agent, seed: seedNumber, speed });
+    else if (seedValid) start({ family, agent, preset, seed: seedNumber, speed });
   };
 
   return (
@@ -90,6 +82,24 @@ export function RunControls() {
             </option>
           ))}
         </select>
+      </label>
+      <label className="col-span-2 flex flex-col gap-1.5 text-xs text-zinc-400">
+        Autonomy
+        <select
+          className={field}
+          value={preset}
+          onChange={(e) => setPreset(e.target.value)}
+          aria-describedby="preset-help"
+        >
+          {(options?.presets ?? []).map((p) => (
+            <option key={p} value={p}>
+              {label(p)}
+            </option>
+          ))}
+        </select>
+        <span id="preset-help" className="text-zinc-600">
+          {PRESET_DESCRIPTION[preset] ?? ""}
+        </span>
       </label>
       <button
         type="submit"

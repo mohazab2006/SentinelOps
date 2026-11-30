@@ -2,7 +2,10 @@ import { Pulse, WarningCircle } from "@phosphor-icons/react";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
 import type { Status } from "./api";
+import { ApprovalPanel } from "./components/ApprovalPanel";
 import { EventFeed } from "./components/EventFeed";
+import { IncidentPanel } from "./components/IncidentPanel";
+import { label } from "./labels";
 import { RunControls } from "./components/RunControls";
 import { SiteTable } from "./components/SiteTable";
 import { useConsole, type Phase } from "./store";
@@ -15,16 +18,30 @@ const PHASE_LABEL: Record<Phase, string> = {
   loading: "Connecting",
   idle: "Idle",
   connecting: "Starting run",
+  preparing: "Preparing",
   live: "Live",
   finished: "Run finished",
   error: "Error",
 };
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: ReactNode;
+}) {
   return (
     <section className="border-t border-zinc-800/80 px-5 py-4 first:border-t-0">
-      <h2 className="mb-3 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+      <h2 className="mb-3 flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
         {title}
+        {count ? (
+          <span className="rounded-full bg-sky-400/15 px-1.5 font-mono text-[10px] text-sky-200">
+            {count}
+          </span>
+        ) : null}
       </h2>
       {children}
     </section>
@@ -45,7 +62,8 @@ function TopBar() {
       <div className="flex items-center gap-4 text-xs">
         {run && (
           <span className="hidden font-mono text-zinc-400 md:inline">
-            {run.family} · seed {run.seed} · tick {Math.max(tick, 0)}/{run.horizon}
+            {label(run.family)} · seed {run.seed} · {label(run.preset)} · tick{" "}
+            {Math.max(tick, 0)}/{run.horizon}
           </span>
         )}
         <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 px-2.5 py-1 text-zinc-300">
@@ -80,10 +98,12 @@ function GlobeOverlay() {
   const phase = useConsole((s) => s.phase);
   const sites = useConsole((s) => s.sites);
   const result = useConsole((s) => s.result);
+  const notice = useConsole((s) => s.notice);
   const alerting = Object.values(sites).filter((s) => s.status === "alert").length;
   let headline: string;
   if (phase === "idle" || phase === "loading") headline = "Start a run to stream live telemetry";
   else if (phase === "connecting") headline = "Starting the simulation";
+  else if (phase === "preparing") headline = notice ?? "Preparing the run";
   else if (alerting) headline = `${alerting} site${alerting > 1 ? "s" : ""} alerting`;
   else headline = "All sites within normal range";
   return (
@@ -127,6 +147,7 @@ function SkeletonRows() {
 
 export function App() {
   const load = useConsole((s) => s.load);
+  const waiting = useConsole((s) => s.approvals.length);
   const ready = useConsole((s) => s.topology !== null);
   useEffect(() => {
     void load();
@@ -148,6 +169,12 @@ export function App() {
           <ErrorBanner />
           <Section title="Run">
             <RunControls />
+          </Section>
+          <Section title="Approvals" count={waiting}>
+            <ApprovalPanel />
+          </Section>
+          <Section title="Incidents">
+            <IncidentPanel />
           </Section>
           <Section title="Sites">{ready ? <SiteTable /> : <SkeletonRows />}</Section>
           <Section title="Agent activity">

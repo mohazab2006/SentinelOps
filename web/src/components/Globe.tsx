@@ -19,6 +19,11 @@ interface SitePoint extends SiteInfo {
 
 const color = (p: SitePoint) => (p.status ? STATUS_COLOR[p.status] : IDLE_COLOR);
 
+// Layer accessors live outside the component: globe.gl rebuilds a layer whenever an
+// accessor is a new function, and rebuilding the land hexes every tick is expensive.
+const landColor = () => "rgba(161, 161, 170, 0.22)";
+const ringColor = () => (t: number) => `rgba(251, 113, 133, ${1 - t})`;
+
 function useSize(ref: React.RefObject<HTMLDivElement | null>): { width: number; height: number } {
   const [size, setSize] = useState({ width: 0, height: 0 });
   useLayoutEffect(() => {
@@ -99,7 +104,7 @@ export function Globe() {
           hexPolygonsData={LAND}
           hexPolygonResolution={3}
           hexPolygonMargin={0.35}
-          hexPolygonColor={() => "rgba(161, 161, 170, 0.22)"}
+          hexPolygonColor={landColor}
           pointsData={points}
           pointLat="lat"
           pointLng="lon"
@@ -116,7 +121,7 @@ export function Globe() {
           ringsData={alerts}
           ringLat="lat"
           ringLng="lon"
-          ringColor={() => (t: number) => `rgba(251, 113, 133, ${1 - t})`}
+          ringColor={ringColor}
           ringMaxRadius={5}
           ringPropagationSpeed={2.5}
           ringRepeatPeriod={900}

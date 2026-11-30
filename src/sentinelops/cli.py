@@ -270,7 +270,8 @@ def _serve(args: argparse.Namespace) -> int:
             "(build it with `npm run build` in web/, or pass --console DIR)",
             file=sys.stderr,
         )
-    uvicorn.run(create_app(static_dir=args.console), host=args.host, port=args.port)
+    app = create_app(static_dir=args.console, fit_models_at_startup=True)
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 

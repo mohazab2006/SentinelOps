@@ -1,13 +1,18 @@
 """The console API: the static network over HTTP, live runs over a WebSocket.
 
-A browser opens ``/ws/live?family=crash&seed=3`` and the server plays that
-scenario tick by tick, sending one :class:`~sentinelops.api.schemas.TickFrame`
-per tick. Each frame holds every site's telemetry and the detector's verdict:
-the window features of :mod:`sentinelops.detect.features` are scored by the
-Isolation Forest and compared with the alert threshold tuned on the tune split
+A browser opens ``/ws/live?family=crash&seed=3&agent=sentinel&preset=balanced``
+and the server plays that scenario tick by tick under the preset's policy,
+sending one :class:`~sentinelops.api.schemas.TickFrame` per tick. Each frame
+holds every site's telemetry and the detector's verdict: the window features of
+:mod:`sentinelops.detect.features` are scored by the Isolation Forest and
+compared with the alert threshold tuned on the tune split
 (``sentinelops report-detection``); a site turns red only after
-:data:`ALERT_PERSISTENCE` alerted ticks in a row. The console only draws what it is sent; it
-never computes anything about the simulation itself.
+:data:`ALERT_PERSISTENCE` alerted ticks in a row. It also holds the agent's
+incidents and the approval requests waiting for the operator, who answers them
+by sending a :class:`~sentinelops.api.schemas.Decision` on the same socket.
+Decisions are applied between ticks, so a run stays deterministic given when
+they arrive. The console only draws what it is sent; it never computes anything
+about the simulation itself.
 
 Run it with ``sentinelops serve``; the built web console is served from the
 same address.
@@ -23,12 +28,30 @@ from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from sentinelops import __version__
-from sentinelops.agent.sentinel import ALERT_PERSISTENCE, ALERT_THRESHOLD, HEALTHY_SEEDS
+from sentinelops.agent.base import Agent, PolicyAware
+from sentinelops.agent.incident import IncidentRecord
+from sentinelops.agent.sentinel import (
+    ALERT_PERSISTENCE,
+    ALERT_THRESHOLD,
+    HEALTHY_SEEDS,
+    SentinelAgent,
+    SentinelModels,
+    default_models,
+    describe,
+)
 from sentinelops.api.schemas import (
+    ApprovalView,
+    Decision,
     ErrorMessage,
+    Handoff,
+    Hypothesis,
+    IncidentView,
     Options,
+    PhaseStep,
+    Preparing,
     RegionInfo,
     RunFinished,
     RunStarted,
@@ -41,6 +64,7 @@ from sentinelops.api.schemas import (
 from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
 from sentinelops.eval.harness import AGENTS, make_agent
+from sentinelops.policy import Preset, build_policy
 from sentinelops.scenarios import FAMILIES, Scenario, generate
 from sentinelops.scenarios.families import DEFAULT_HORIZON
 from sentinelops.sim.env import DnsEnv
@@ -53,12 +77,48 @@ VISIBLE_EVENTS = frozenset({"action", "probe_started", "probe_result"})
 MAX_SPEED = 1000.0
 """Fastest playback, in ticks per second."""
 
+DEFAULT_PRESET = Preset.FULL_AUTONOMY.value
+"""Autonomy preset of a live run that names none (the policy allows everything)."""
+
+MIN_SHOWN_PROBABILITY = 0.01
+"""Hypotheses below this probability are left out of an incident's diagnosis."""
+
 
 def _fail_ratio(telemetry: SiteTelemetry) -> float | None:
     ok, failed = telemetry.ok_replies, telemetry.failed_replies
     if ok is None or failed is None:
         return None
     return failed / (ok + failed) if ok + failed > 0 else 0.0
+
+
+def incident_view(record: IncidentRecord) -> IncidentView:
+    """Describe one incident for the console."""
+    hypotheses: list[Hypothesis] = []
+    if record.belief is not None:
+        ranked = sorted(record.belief.kinds().items(), key=lambda item: (-item[1], item[0]))
+        hypotheses = [
+            Hypothesis(kind=kind, probability=p) for kind, p in ranked if p >= MIN_SHOWN_PROBABILITY
+        ]
+    handoff = None
+    if record.handoff is not None:
+        data = record.handoff.data
+        handoff = Handoff(
+            title=record.handoff.title,
+            reason=str(data["reason"]),
+            recommendation=str(data["recommendation"]),
+            markdown=record.handoff.markdown,
+        )
+    return IncidentView(
+        id=record.incident_id,
+        site=record.site,
+        opened=record.opened,
+        phase=record.phase,
+        action=None if record.action is None else describe(record.action),
+        attempts=record.attempts,
+        hypotheses=hypotheses,
+        history=[PhaseStep(tick=h.tick, phase=h.phase, reason=h.reason) for h in record.history],
+        handoff=handoff,
+    )
 
 
 class LiveRun:
@@ -71,15 +131,34 @@ class LiveRun:
         topology: Topology,
         detector: IsolationDetector,
         threshold: float = ALERT_THRESHOLD,
+        *,
+        preset: str = DEFAULT_PRESET,
+        models: SentinelModels | None = None,
     ) -> None:
         """Set up the run; the first :meth:`step` simulates tick 0.
 
+        Args:
+            scenario: The incident to play.
+            agent: Name of the agent (see :data:`~sentinelops.eval.harness.AGENTS`).
+            topology: The network.
+            detector: Scores site windows for the console's site status.
+            threshold: Alert threshold for detector scores.
+            preset: Autonomy preset; the environment enforces its policy, and
+                approval requests wait for the operator (:meth:`decide`).
+            models: The SentinelOps agent's models; ``None`` uses the defaults.
+
         Raises:
-            ValueError: If ``agent`` is not a known agent.
+            ValueError: If ``agent`` or ``preset`` is unknown.
         """
         self.scenario = scenario
-        self.env = DnsEnv(topology, scenario.faults, scenario.horizon, seed=scenario.seed)
-        self.agent = make_agent(agent)
+        self.preset = Preset(preset).value
+        policy = build_policy(self.preset, topology=topology)
+        self.env = DnsEnv(
+            topology, scenario.faults, scenario.horizon, seed=scenario.seed, policy=policy
+        )
+        self.agent: Agent = SentinelAgent(models) if agent == "sentinel" else make_agent(agent)
+        if isinstance(self.agent, PolicyAware):
+            self.agent.use_policy(policy)
         self.agent.reset(topology)
         self.featurizer = WindowFeaturizer(topology)
         self.detector = detector
@@ -103,7 +182,43 @@ class LiveRun:
             raise RuntimeError("the run is finished")
         obs = self.env.reset() if self._obs is None else self.env.step(self.agent.act(self._obs))
         self._obs = obs
-        return TickFrame(tick=obs.tick, sites=self._sites(obs), events=self._new_events())
+        return TickFrame(
+            tick=obs.tick,
+            sites=self._sites(obs),
+            events=self._new_events(),
+            incidents=[incident_view(r) for r in getattr(self.agent, "incidents", ())],
+            approvals=self._approvals(),
+        )
+
+    def decide(self, request_id: int, approve: bool) -> bool:
+        """Answer an approval request now; the environment acts on it at the next step.
+
+        Returns:
+            Whether the decision was applied: ``False`` if there is no such
+            request or it is no longer pending (e.g. a second click).
+        """
+        tick = max(self.env.tick, 0)
+        try:
+            if approve:
+                self.env.approvals.approve(request_id, tick)
+            else:
+                self.env.approvals.reject(request_id, tick)
+        except (KeyError, ValueError):
+            return False
+        return True
+
+    def _approvals(self) -> list[ApprovalView]:
+        return [
+            ApprovalView(
+                request_id=r.request_id,
+                action=describe(r.action),
+                kind=r.action.kind,
+                target=r.action.target,
+                requested_tick=r.requested_tick,
+                reason=r.reason,
+            )
+            for r in self.env.approvals.pending()
+        ]
 
     def _scores(self, obs: Observation) -> Mapping[SiteId, float]:
         vectors = self.featurizer.update(obs)
@@ -155,15 +270,31 @@ class LiveRun:
         )
 
 
-def _check_run(family: str, agent: str, speed: float) -> str | None:
+def _check_run(family: str, agent: str, preset: str, speed: float) -> str | None:
     """Why a live run cannot start with these parameters, or ``None`` if it can."""
     if family not in FAMILIES:
         return f"unknown family {family!r}; expected one of {list(FAMILIES)}"
     if agent not in AGENTS:
         return f"unknown agent {agent!r}; expected one of {list(AGENTS)}"
+    presets = [p.value for p in Preset]
+    if preset not in presets:
+        return f"unknown preset {preset!r}; expected one of {presets}"
     if not 0 < speed <= MAX_SPEED:
         return f"speed must be in (0, {MAX_SPEED:g}] ticks per second, got {speed:g}"
     return None
+
+
+async def _listen(websocket: WebSocket, decisions: asyncio.Queue[Decision]) -> None:
+    """Queue every decision the console sends; ignore anything else."""
+    try:
+        while True:
+            text = await websocket.receive_text()
+            try:
+                decisions.put_nowait(Decision.model_validate_json(text))
+            except ValidationError:
+                continue  # not a decision: nothing else is accepted from the console
+    except (WebSocketDisconnect, RuntimeError):
+        return  # closed; the sending side notices on its own
 
 
 def create_app(
@@ -172,6 +303,8 @@ def create_app(
     detector: IsolationDetector | None = None,
     threshold: float = ALERT_THRESHOLD,
     static_dir: Path | None = None,
+    models: SentinelModels | None = None,
+    fit_models_at_startup: bool = False,
 ) -> FastAPI:
     """Build the API.
 
@@ -182,17 +315,32 @@ def create_app(
             couple of seconds.
         threshold: Alert threshold for detector scores.
         static_dir: A built web console to serve at ``/``, if any.
+        models: The SentinelOps agent's models. ``None`` fits the defaults
+            (about 90 s) in the background: when the server starts if
+            ``fit_models_at_startup``, otherwise for the first SentinelOps run.
+        fit_models_at_startup: Start fitting the default models as soon as
+            the server starts (``sentinelops serve`` does, so the first run
+            doesn't wait).
     """
     topo = topology or default_topology()
-    state: dict[str, IsolationDetector] = {}
+    detectors: dict[str, IsolationDetector] = {}
     if detector is not None:
-        state["detector"] = detector
+        detectors["detector"] = detector
+    fits: dict[str, asyncio.Future[SentinelModels]] = {}
+
+    def start_fit() -> asyncio.Future[SentinelModels]:
+        """Fit the default models in a worker thread (once per server)."""
+        if "models" not in fits:
+            fits["models"] = asyncio.ensure_future(asyncio.to_thread(default_models))
+        return fits["models"]
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        if "detector" not in state:
+        if fit_models_at_startup and models is None:
+            start_fit()
+        if "detector" not in detectors:
             windows = await asyncio.to_thread(healthy_windows, topo, HEALTHY_SEEDS)
-            state["detector"] = IsolationDetector(seed=0).fit(windows)
+            detectors["detector"] = IsolationDetector(seed=0).fit(windows)
         yield
 
     app = FastAPI(title="SentinelOps console API", version=__version__, lifespan=lifespan)
@@ -222,6 +370,7 @@ def create_app(
         return Options(
             families=list(FAMILIES),
             agents=list(AGENTS),
+            presets=[p.value for p in Preset],
             horizon=DEFAULT_HORIZON,
             alert_threshold=threshold,
         )
@@ -232,11 +381,16 @@ def create_app(
         family: str = "crash",
         seed: int = 0,
         agent: str = "noop",
+        preset: str = DEFAULT_PRESET,
         speed: float = 20.0,
     ) -> None:
-        """Play a scenario: ``run_started``, one ``tick`` per tick, ``run_finished``."""
+        """Play a scenario: ``run_started``, one ``tick`` per tick, ``run_finished``.
+
+        The console may send :class:`Decision` messages at any time; each is
+        applied before the next tick is simulated.
+        """
         await websocket.accept()
-        problem = _check_run(family, agent, speed)
+        problem = _check_run(family, agent, preset, speed)
         if problem is None:
             try:
                 scenario = generate(family, seed, topo)
@@ -246,23 +400,47 @@ def create_app(
             await websocket.send_text(ErrorMessage(message=problem).model_dump_json())
             await websocket.close(code=1008)
             return
-        run = LiveRun(scenario, agent, topo, state["detector"], threshold)
-        started = RunStarted(
-            family=family,
-            seed=seed,
-            agent=agent,
-            horizon=scenario.horizon,
-            alert_threshold=threshold,
-        )
+        decisions: asyncio.Queue[Decision] = asyncio.Queue()
+        listener = asyncio.create_task(_listen(websocket, decisions))
         try:
+            fitted = models
+            if agent == "sentinel" and fitted is None:
+                future = start_fit()
+                if not future.done():
+                    note = "Fitting the agent's models (about 90 s, once per server start)"
+                    await websocket.send_text(Preparing(message=note).model_dump_json())
+                fitted = await asyncio.shield(future)  # a console leaving doesn't stop the fit
+            run = LiveRun(
+                scenario,
+                agent,
+                topo,
+                detectors["detector"],
+                threshold,
+                preset=preset,
+                models=fitted,
+            )
+            started = RunStarted(
+                family=family,
+                seed=seed,
+                agent=agent,
+                preset=run.preset,
+                horizon=scenario.horizon,
+                alert_threshold=threshold,
+            )
             await websocket.send_text(started.model_dump_json())
             while not run.done:
-                await websocket.send_text(run.step().model_dump_json())
+                while not decisions.empty():
+                    decision = decisions.get_nowait()
+                    run.decide(decision.request_id, decision.approve)
+                frame = await asyncio.to_thread(run.step)
+                await websocket.send_text(frame.model_dump_json())
                 await asyncio.sleep(1 / speed)
             await websocket.send_text(run.finished().model_dump_json())
             await websocket.close()
         except WebSocketDisconnect:
             return  # the console navigated away; nothing to clean up
+        finally:
+            listener.cancel()
 
     if static_dir is not None and static_dir.is_dir():
         app.mount("/", StaticFiles(directory=static_dir, html=True), name="console")

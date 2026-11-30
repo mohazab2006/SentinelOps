@@ -34,6 +34,7 @@ import functools
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from sentinelops.agent.handoff import HandoffInput, handoff_report
 from sentinelops.agent.incident import FINAL_PHASES, IncidentPhase, IncidentRecord
 from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
@@ -208,6 +209,42 @@ def describe(action: Action) -> str:
     return label
 
 
+_HELD_BACK = {
+    ActionStatus.BLOCKED: "blocked by the operator policy",
+    ActionStatus.REJECTED: "rejected by the operator",
+}
+
+UNDIAGNOSED = "undiagnosed"
+"""Hypothesis named in a handoff for an incident escalated before any diagnosis."""
+
+
+def handoff_input(record: IncidentRecord, tick: int, reason: str) -> HandoffInput:
+    """Collect an incident's evidence for the engineer handoff.
+
+    Every probe of the incident, every update of its actions, the latest
+    recovery checks and the actions the policy held back go in as they are;
+    the diagnosis is the latest belief (``{UNDIAGNOSED: 1.0}`` if there is none).
+
+    Args:
+        record: The incident.
+        tick: When the report is written.
+        reason: Why the agent hands over.
+    """
+    hypotheses = dict(record.belief.kinds()) if record.belief else {UNDIAGNOSED: 1.0}
+    held = [(u.action, _HELD_BACK[u.status]) for u in record.updates if u.status in _HELD_BACK]
+    return HandoffInput(
+        site=record.site,
+        opened_tick=record.opened,
+        tick=tick,
+        reason=reason,
+        hypotheses=hypotheses,
+        probes=tuple(record.probe_log),
+        actions=tuple(record.updates),
+        checks=record.checks,
+        policy_notes=tuple(held),
+    )
+
+
 class SentinelAgent:
     """Detects, diagnoses, plans and recovers incidents (the agent being evaluated).
 
@@ -280,6 +317,7 @@ class SentinelAgent:
             owner = self._probing.pop(result.request, None)
             if owner is not None and owner.phase == IncidentPhase.DIAGNOSING:
                 owner.probes.append(result)
+                owner.probe_log.append(result)
         self._estimate = NetworkEstimate.from_observation(
             obs,
             self._topology,
@@ -410,6 +448,7 @@ class SentinelAgent:
     def _verify(self, record: IncidentRecord, obs: Observation) -> None:
         assert record.verifier is not None
         status = record.verifier.update(obs.tick, obs.sites[record.site])
+        record.checks = record.verifier.last_checks
         if status == VerifyStatus.PASSED:
             record.move(obs.tick, IncidentPhase.RESOLVED, "recovery checklist passed")
         elif status == VerifyStatus.FAILED:
@@ -642,3 +681,5 @@ class SentinelAgent:
         record.action = None
         record.move(tick, IncidentPhase.ESCALATED, reason)
         self._human_sites.add(record.site)
+        assert self._topology is not None
+        record.handoff = handoff_report(handoff_input(record, tick, reason), self._topology)

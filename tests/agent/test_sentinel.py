@@ -9,11 +9,13 @@ import pytest
 from sentinelops.agent.base import Agent, PolicyAware
 from sentinelops.agent.incident import IncidentPhase, IncidentRecord
 from sentinelops.agent.sentinel import (
+    UNDIAGNOSED,
     SentinelAgent,
     SentinelConfig,
     SentinelModels,
     describe,
     fit_models,
+    handoff_input,
 )
 from sentinelops.eval.harness import make_agent, simulate
 from sentinelops.policy import Preset, ScriptedApprover, build_policy
@@ -22,7 +24,9 @@ from sentinelops.scenarios import Scenario
 from sentinelops.sim.actions import Action, ActionKind, ActionStatus, ActionUpdate
 from sentinelops.sim.env import DnsEnv
 from sentinelops.sim.faults import Fault, FaultKind
+from sentinelops.sim.probes import ProbeKind, ProbeOutcome, ProbeRequest, ProbeResult
 from sentinelops.sim.topology import SiteId, default_topology
+from sentinelops.verify import CheckResult
 
 TOPO = default_topology()
 CRASH = Fault(FaultKind.CRASH, "yyz-1", 300, None, 1.0)
@@ -163,6 +167,12 @@ def test_a_site_that_stays_broken_is_escalated_and_left_alone(models: SentinelMo
     assert incident.phase == IncidentPhase.ESCALATED
     assert _reasons(incident)[-1] == "1 restores rolled back"
     assert _sent(env)[-1] == ("withdraw", "lon")  # rolled back: the safe state
+    report = incident.handoff  # the engineer gets the evidence
+    assert report is not None
+    assert report.title.startswith("Handoff: London (lon), likely ")
+    assert report.data["reason"] == "1 restores rolled back"
+    assert "withdraw lon" in report.markdown
+    assert len(report.data["probes"]) == len(incident.probe_log) > 0  # type: ignore[arg-type]
 
 
 # ------------------------------------------------------------------ the policy
@@ -297,6 +307,32 @@ def test_a_refused_restore_is_escalated(models: SentinelModels, status: ActionSt
     _feed(models, record, status)
     assert record.phase == IncidentPhase.ESCALATED
     assert record.history[-1].reason == f"restore yyz to 25% {status}"
+    # Escalated before any diagnosis: the report says so instead of guessing.
+    assert record.handoff is not None
+    assert record.handoff.data["top_hypothesis"] == {"kind": UNDIAGNOSED, "probability": 1.0}
+    assert record.handoff.data["policy_notes"] == [
+        {
+            "kind": "restore",
+            "target": "yyz",
+            "reason": "blocked by the operator policy"
+            if status == ActionStatus.BLOCKED
+            else "rejected by the operator",
+        }
+    ]
+
+
+def test_handoff_input_keeps_every_probe_and_the_last_checks() -> None:
+    record = IncidentRecord(0, SiteId("yyz"), opened=100, deadline=700)
+    hw = ProbeRequest(ProbeKind.HW_CHECK, "yyz-1")
+    first = ProbeResult(hw, 110, 140, ProbeOutcome.HARDWARE_FAULT)
+    second = ProbeResult(ProbeRequest(ProbeKind.LOCAL_DNS, "yyz-1"), 210, 215, ProbeOutcome.OK)
+    record.probe_log += [first, second]
+    record.probes = [second]  # the current diagnosis only
+    record.checks = (CheckResult("fail_ratio", 0.3, 0.01, False),)
+    evidence = handoff_input(record, 400, "2 fixes failed")
+    assert evidence.probes == (first, second)
+    assert evidence.checks == record.checks
+    assert (evidence.opened_tick, evidence.tick, evidence.reason) == (100, 400, "2 fixes failed")
 
 
 def test_a_fix_that_fails_while_withdrawn_is_not_tried_again(models: SentinelModels) -> None:

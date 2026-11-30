@@ -12,7 +12,7 @@ Task IDs are prefixed by owner: **M** = Mohamed Azab, **Y** = Yassin Koubeisy.
 |---|---|---|
 | [M1 — Simulator and baseline](#m1--simulator-and-baseline) | Nov 9 – Nov 15 | 🟢 Complete |
 | [M2 — Learned models](#m2--learned-models) | Nov 16 – Nov 22 | 🟢 Complete |
-| [M3 — Decision-making agent](#m3--decision-making-agent) | Nov 23 – Nov 29 | 🟡 In progress (7/8) |
+| [M3 — Decision-making agent](#m3--decision-making-agent) | Nov 23 – Nov 29 | 🟢 Complete |
 | [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | ⚪ Planned |
 | [M5 — Release](#m5--release) | Dec 5 – Dec 11 | ⚪ Planned |
 
@@ -62,7 +62,7 @@ gradually after verification.
 - [x] ~~Y3.2 Recovery verification checklist ([#20](https://github.com/mohazab2006/SentinelOps/issues/20))~~ — Yassin · Nov 26
 - [x] M3.3 Action ranking and incident prioritisation ([#21](https://github.com/mohazab2006/SentinelOps/issues/21)) — Mohamed
 - [x] ~~Y3.3 Gradual traffic restoration with rollback ([#22](https://github.com/mohazab2006/SentinelOps/issues/22))~~ — Yassin · Nov 28
-- [ ] M3.4 Agent orchestration and incident/approval console panels ([#23](https://github.com/mohazab2006/SentinelOps/issues/23)) — Mohamed
+- [x] M3.4 Agent orchestration and incident/approval console panels ([#23](https://github.com/mohazab2006/SentinelOps/issues/23)) — Mohamed
 - [x] ~~Y3.4 Engineer handoff reports ([#24](https://github.com/mohazab2006/SentinelOps/issues/24))~~ — Yassin · Nov 28
 
 ## M4 — Evaluation and demo features

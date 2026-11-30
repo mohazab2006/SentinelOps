@@ -25,6 +25,7 @@ export interface TopologyInfo {
 export interface Options {
   families: string[];
   agents: string[];
+  presets: string[];
   horizon: number;
   alert_threshold: number;
 }
@@ -45,11 +46,51 @@ export type EventRecord = { tick: number; event: string } & Record<
   string | number | boolean | null
 >;
 
+export interface Hypothesis {
+  kind: string;
+  probability: number;
+}
+
+export interface PhaseStep {
+  tick: number;
+  phase: string;
+  reason: string;
+}
+
+export interface Handoff {
+  title: string;
+  reason: string;
+  recommendation: string;
+  markdown: string;
+}
+
+export interface IncidentView {
+  id: number;
+  site: string;
+  opened: number;
+  phase: string;
+  action: string | null;
+  attempts: number;
+  hypotheses: Hypothesis[];
+  history: PhaseStep[];
+  handoff: Handoff | null;
+}
+
+export interface ApprovalView {
+  request_id: number;
+  action: string;
+  kind: string;
+  target: string;
+  requested_tick: number;
+  reason: string;
+}
+
 export interface RunStarted {
   type: "run_started";
   family: string;
   seed: number;
   agent: string;
+  preset: string;
   horizon: number;
   alert_threshold: number;
 }
@@ -59,6 +100,13 @@ export interface TickFrame {
   tick: number;
   sites: Record<string, SiteState>;
   events: EventRecord[];
+  incidents: IncidentView[];
+  approvals: ApprovalView[];
+}
+
+export interface Preparing {
+  type: "preparing";
+  message: string;
 }
 
 export interface RunFinished {
@@ -72,12 +120,20 @@ export interface ErrorMessage {
   message: string;
 }
 
-export type LiveMessage = RunStarted | TickFrame | RunFinished | ErrorMessage;
+export type LiveMessage = Preparing | RunStarted | TickFrame | RunFinished | ErrorMessage;
+
+/** The one message the console sends: the operator's answer to an approval request. */
+export interface Decision {
+  type: "decide";
+  request_id: number;
+  approve: boolean;
+}
 
 export interface RunRequest {
   family: string;
   seed: number;
   agent: string;
+  preset: string;
   speed: number;
 }
 
@@ -95,6 +151,7 @@ export function liveUrl(request: RunRequest): string {
     family: request.family,
     seed: String(request.seed),
     agent: request.agent,
+    preset: request.preset,
     speed: String(request.speed),
   });
   return `${scheme}://${window.location.host}/ws/live?${query}`;

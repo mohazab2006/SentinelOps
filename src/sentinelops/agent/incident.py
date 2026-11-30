@@ -25,11 +25,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from sentinelops.agent.handoff import HandoffReport
 from sentinelops.diagnose.inference import Belief
 from sentinelops.sim.actions import Action, ActionUpdate
 from sentinelops.sim.probes import ProbeResult
 from sentinelops.sim.topology import SiteId
-from sentinelops.verify.checklist import SiteVerifier
+from sentinelops.verify.checklist import CheckResult, SiteVerifier
 from sentinelops.verify.restore import GradualRestore
 
 
@@ -78,6 +79,9 @@ class IncidentRecord:
         phase: The current phase.
         history: Every phase change, oldest first.
         probes: Finished probes of the current diagnosis.
+        probe_log: Every finished probe of the incident, across diagnoses (the
+            current diagnosis starts afresh after a failed fix; the handoff
+            still shows them all).
         updates: Every status update of the incident's actions, oldest first
             (the evidence for the engineer handoff).
         belief: The latest diagnosis, or ``None`` before the first.
@@ -94,6 +98,8 @@ class IncidentRecord:
             (a fix succeeded, or the plan has none), so the next step is to
             bring it back.
         wait_until: In PLANNING or RESTORING, the first tick to act again.
+        checks: The latest recovery checks, kept after verification ends.
+        handoff: The engineer handoff report, once the incident is escalated.
     """
 
     incident_id: int
@@ -103,6 +109,7 @@ class IncidentRecord:
     phase: IncidentPhase = IncidentPhase.DETECTED
     history: list[PhaseChange] = field(default_factory=list)
     probes: list[ProbeResult] = field(default_factory=list)
+    probe_log: list[ProbeResult] = field(default_factory=list)
     updates: list[ActionUpdate] = field(default_factory=list)
     belief: Belief | None = None
     action: Action | None = None
@@ -116,6 +123,8 @@ class IncidentRecord:
     rate_limited: bool = False
     ready_to_restore: bool = False
     wait_until: int = 0
+    checks: tuple[CheckResult, ...] = ()
+    handoff: HandoffReport | None = None
 
     def __post_init__(self) -> None:
         """Record the opening phase."""
