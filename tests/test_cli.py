@@ -158,3 +158,35 @@ def test_serve_says_when_there_is_no_built_console(
     monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: None)
     assert cli.main(["serve", "--console", str(tmp_path / "missing")]) == 0
     assert "serving the API only" in capsys.readouterr().err
+
+
+def test_compare_prints_a_paired_table_per_metric(capsys: pytest.CaptureFixture[str]) -> None:
+    argv = ["compare", "--candidate", "rules", "--baseline", "noop", "--seeds", "100-101"]
+    assert cli.main([*argv, "--families", "crash", "--workers", "1"]) == 0
+    captured = capsys.readouterr()
+    assert "rules vs noop | tune split, 2 seeds per family | families: crash" in captured.out
+    assert "\nfailure_share\n" in captured.out
+    assert "\napprovals: 0 for both agents in every run\n" in captured.out  # no policy
+    tables = captured.out.count("\nfamily ")
+    assert 2 <= tables <= 4  # an all-zero metric prints one line instead of a table
+    assert captured.out.count("\ncrash ") == captured.out.count("\nall ") == tables
+    assert "4/4 runs" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--split", "test"], "pass --final"),
+        (["--seeds", "0-2"], "seeds [0, 1, 2] are not in the tune split"),
+        (["--split", "test", "--final", "--seeds", "100"], "not in the test split"),
+        (["--baseline", "sentinel"], "must be different agents"),
+        (["--workers", "0"], "--workers must be at least 1"),
+    ],
+)
+def test_compare_refuses_bad_arguments(
+    args: list[str], problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["compare", *args])
+    assert exit_info.value.code == 2
+    assert problem in capsys.readouterr().err

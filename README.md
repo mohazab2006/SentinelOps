@@ -83,6 +83,21 @@ threshold, the same with benign surges counted as false alarms, recall per
 fault kind, and how often the Bayesian network names the right fault given
 symptoms, probe results or both.
 
+### Comparing agents
+
+Run SentinelOps and the threshold-rule baseline on the same tune-split
+scenarios, in parallel, and compare them run by run:
+
+```bash
+uv run sentinelops compare --candidate sentinel --baseline rules
+```
+
+For every metric (failed-query share, failed queries, actions issued, failed
+actions, approvals) it prints each agent's mean, the mean paired difference and
+its 95% bootstrap confidence interval, per family and overall. `--seeds`,
+`--families` and `--workers` narrow the run; the held-out test split needs
+`--split test --final`.
+
 ### Operations console
 
 The console streams a live run to a globe: each site turns amber when the

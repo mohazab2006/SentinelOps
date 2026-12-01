@@ -451,3 +451,11 @@ held-out test seeds. The primary metric is the share of legitimate queries that
 failed during a run. Because both agents face exactly the same incidents, the
 difference between them is measured per scenario and summarised with paired 95%
 bootstrap confidence intervals.
+
+`sentinelops compare` runs both agents on every scenario of a split, spread
+over one worker process per CPU core. Each run is deterministic in its
+scenario, so the parallel results are identical to serial ones (the event-log
+digests match); the models are fitted once and sent to the workers. For each
+metric it reports the mean paired difference and its percentile-bootstrap
+interval per family and over all scenarios. The test split needs `--final`, so
+it cannot be used while tuning by accident.

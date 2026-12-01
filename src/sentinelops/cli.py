@@ -4,6 +4,8 @@ Subcommands:
 
 * ``run`` — run an agent on seeded scenarios of one family and report the
   share of failed legitimate queries per seed.
+* ``compare`` — run two agents on the same scenarios in parallel and report
+  paired differences with bootstrap confidence intervals.
 * ``report-detection`` — measure the detector and the diagnosis network on
   labelled tune-split runs.
 * ``serve`` — start the operations console API (and the built web console).
@@ -30,7 +32,9 @@ from sentinelops.eval.report import (
     format_detection,
     format_diagnosis,
 )
-from sentinelops.eval.splits import Split, split_of
+from sentinelops.eval.runner import comparison_jobs, run_jobs
+from sentinelops.eval.splits import SPLIT_SEEDS, Split, split_of
+from sentinelops.eval.stats import ALL_FAMILIES, METRICS, compare, format_comparison
 from sentinelops.scenarios import FAMILIES, Scenario, generate
 from sentinelops.scenarios.families import DEFAULT_HORIZON
 from sentinelops.sim.topology import default_topology
@@ -101,6 +105,48 @@ def build_parser() -> argparse.ArgumentParser:
         help="also write each run's event log to DIR as JSON Lines",
     )
     run.set_defaults(subparser=run)
+
+    comparison = commands.add_parser(
+        "compare",
+        help="compare two agents on the same scenarios, with confidence intervals",
+        description=(
+            "Run a candidate and a baseline agent on the same scenarios, in parallel, "
+            "and report the paired difference of every metric with a 95%% bootstrap "
+            "confidence interval, per family and over all of them."
+        ),
+    )
+    comparison.add_argument("--candidate", default="sentinel", choices=tuple(AGENTS))
+    comparison.add_argument("--baseline", default="rules", choices=tuple(AGENTS))
+    comparison.add_argument(
+        "--split",
+        type=Split,
+        choices=(Split.TUNE, Split.TEST),
+        default=Split.TUNE,
+        help="split to run (default: tune); test also needs --final",
+    )
+    comparison.add_argument(
+        "--seeds",
+        type=parse_seeds,
+        metavar="LIST",
+        help="seeds per family, within the split (default: the whole split)",
+    )
+    comparison.add_argument(
+        "--families",
+        nargs="+",
+        choices=FAMILIES,
+        default=list(FAMILIES),
+        metavar="FAMILY",
+        help="scenario families to include (default: all)",
+    )
+    comparison.add_argument(
+        "--workers", type=int, metavar="N", help="processes (default: one per CPU core)"
+    )
+    comparison.add_argument(
+        "--final",
+        action="store_true",
+        help="allow the held-out test split (for the final results only)",
+    )
+    comparison.set_defaults(subparser=comparison)
 
     report = commands.add_parser(
         "report-detection",
@@ -258,6 +304,54 @@ def _report_detection(args: argparse.Namespace) -> int:
     return 0
 
 
+def _compare(args: argparse.Namespace) -> int:
+    """Execute the ``compare`` subcommand."""
+    parser: argparse.ArgumentParser = args.subparser
+    if args.candidate == args.baseline:
+        parser.error("the candidate and the baseline must be different agents")
+    if args.split is Split.TEST and not args.final:
+        parser.error("the test split is held out; pass --final to use it for the final results")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+    seeds = args.seeds if args.seeds is not None else list(SPLIT_SEEDS[args.split])
+    if (problem := _seeds_in(args.split, seeds)) is not None:
+        parser.error(problem)
+    try:
+        for name in (args.candidate, args.baseline):
+            make_agent(name)  # fail fast if an agent is unavailable
+    except ValueError as error:
+        parser.error(str(error))
+    topology = default_topology()
+    scenarios = [generate(family, seed, topology) for family in args.families for seed in seeds]
+    jobs = comparison_jobs(scenarios, (args.candidate, args.baseline))
+
+    def progress(done: int, total: int) -> None:
+        end = "" if done < total else "\n"
+        print(f"\r{done}/{total} runs", end=end, file=sys.stderr, flush=True)
+
+    print(f"running {len(jobs)} runs ...", file=sys.stderr, flush=True)
+    results = run_jobs(jobs, workers=args.workers, progress=progress)
+    print(
+        f"{args.candidate} vs {args.baseline} | {args.split} split, {len(seeds)} seeds per family"
+        f" | families: {' '.join(args.families)}"
+    )
+    for metric in METRICS:
+        differences = compare(results, args.candidate, args.baseline, metric)
+        print()
+        overall = differences[ALL_FAMILIES]
+        if overall.candidate_mean == overall.baseline_mean == 0.0:  # counts: never negative
+            print(f"{metric}: 0 for both agents in every run")
+            continue
+        print(metric)
+        table = format_comparison(
+            differences, args.candidate, args.baseline, percent=metric == "failure_share"
+        )
+        print(table.rsplit("\n", 1)[0])  # the footnote once, below
+    print()
+    print("* the interval excludes 0: the difference is unlikely to be luck of the seeds")
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     """Execute the ``serve`` subcommand."""
     import uvicorn
@@ -288,6 +382,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "run":
         return _run(args)
+    if args.command == "compare":
+        return _compare(args)
     if args.command == "report-detection":
         return _report_detection(args)
     if args.command == "serve":
