@@ -31,17 +31,19 @@ Everything the agent did and why is kept in :attr:`SentinelAgent.incidents`.
 from __future__ import annotations
 
 import functools
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+
+import numpy as np
 
 from sentinelops.agent.handoff import HandoffInput, handoff_report
 from sentinelops.agent.incident import FINAL_PHASES, IncidentPhase, IncidentRecord
 from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
 from sentinelops.diagnose.bn import DiagnosisNetwork, IntArray, fit_network
-from sentinelops.diagnose.inference import posterior
+from sentinelops.diagnose.inference import Belief, posterior
 from sentinelops.diagnose.probing import next_probe
-from sentinelops.eval.dataset import build_dataset
+from sentinelops.eval.dataset import HEALTHY, build_dataset
 from sentinelops.eval.splits import Split, split_of
 from sentinelops.plan.forecast import (
     DEFAULT_RESTORE_AFTER,
@@ -65,6 +67,7 @@ from sentinelops.sim.actions import (
     ActionStatus,
     ActionUpdate,
 )
+from sentinelops.sim.faults import FaultKind
 from sentinelops.sim.probes import ProbeRequest
 from sentinelops.sim.telemetry import Observation
 from sentinelops.sim.topology import SiteId, Topology, default_topology
@@ -163,6 +166,8 @@ class SentinelConfig:
             before the incident is escalated to a human.
         restore_after: Ticks to wait, once nothing is left to fix on a
             withdrawn site, before bringing it back.
+        false_alarm_hold: After an incident closes because the probes found
+            nothing wrong, its site opens no new incident for this long.
         recurrence_ticks: An incident that opens on a site this soon after the
             previous one there was resolved, and is diagnosed as the same fault,
             does not repeat the restarts and repairs that resolved it: they did
@@ -184,6 +189,7 @@ class SentinelConfig:
     replan_ticks: int = 30
     max_attempts: int = 3
     restore_after: int = DEFAULT_RESTORE_AFTER
+    false_alarm_hold: int = 60
     recurrence_ticks: int = 300
     restore_backoff: int = 120
     max_restores: int = 3
@@ -196,9 +202,96 @@ class SentinelConfig:
         for name in ("persistence", "quiet_ticks", "replan_ticks", "max_attempts", "max_restores"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be at least 1, got {getattr(self, name)}")
-        for name in ("restore_after", "recurrence_ticks", "restore_backoff", "deadline_ticks"):
+        for name in (
+            "restore_after",
+            "false_alarm_hold",
+            "recurrence_ticks",
+            "restore_backoff",
+            "deadline_ticks",
+        ):
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
+
+
+DIRECT_FIX_CONFIDENCE = 0.5
+"""Probability a fault needs before a withdrawn site gets the fix that clears it."""
+
+_DIRECT_FIXES = {
+    str(FaultKind.CRASH): ActionKind.RESTART,
+    str(FaultKind.EXHAUSTION): ActionKind.RESTART,
+    str(FaultKind.HARDWARE): ActionKind.REQUEST_REPAIR,
+    str(FaultKind.SITE_OUTAGE): ActionKind.REQUEST_REPAIR,
+}
+
+LEAK_MEMORY = 0.5
+"""Memory use a leaking server shows: above every healthy reading (at most 0.44 on the
+train split, the same line the rules baseline uses, D-029)."""
+
+DOWN_SHARE = 0.5
+"""A crashed or broken server answers nothing; one that answers at least this share of
+what the site's busiest server answers is not down."""
+
+_DOWN_KINDS = frozenset({str(FaultKind.CRASH), str(FaultKind.HARDWARE)})
+
+
+def check_servers(
+    belief: Belief,
+    topology: Topology,
+    memory: Mapping[str, float],
+    served: Mapping[str, float],
+) -> Belief:
+    """Drop server faults that the server's own readings rule out.
+
+    The network sees a site's servers only through site-level symptoms, so a
+    site overloaded by a flood or by traffic rerouted from a withdrawn
+    neighbour can look like a fault on one of its servers. Each server's own
+    readings settle it:
+
+    * a leak (exhaustion) always fills the server's memory, so a server
+      reading below :data:`LEAK_MEMORY` is not leaking;
+    * a crash or hardware fault takes the server down, so a server answering at
+      least :data:`DOWN_SHARE` of what the site's busiest server answers is not
+      down.
+
+    Servers with no reading yet keep their probability. If nothing would be
+    left, the belief is returned unchanged.
+    """
+    site_servers = topology.sites[belief.site].servers
+
+    def ruled_out(kind: str, server: str | None) -> bool:
+        if server is None:
+            return False
+        if kind == FaultKind.EXHAUSTION:
+            return memory.get(server, 1.0) < LEAK_MEMORY
+        if kind in _DOWN_KINDS and server in served:
+            busiest = max(served.get(s, 0.0) for s in site_servers)
+            return busiest > 0.0 and served[server] >= DOWN_SHARE * busiest
+        return False
+
+    keep = np.array([not ruled_out(h.kind, h.server) for h in belief.hypotheses])
+    probs = np.where(keep, belief.probs, 0.0)
+    total = float(probs.sum())
+    if keep.all() or total <= 0.0:
+        return belief
+    probs = probs / total
+    probs.flags.writeable = False
+    return Belief(belief.site, belief.hypotheses, probs)
+
+
+def direct_fix(belief: Belief | None) -> Action | None:
+    """The fix that clears the most likely fault: restart or repair its server, or repair the site.
+
+    ``None`` when there is no belief, the best hypothesis has no such fix (path
+    loss, floods and surges pass by themselves), or it is less likely than
+    :data:`DIRECT_FIX_CONFIDENCE`.
+    """
+    if belief is None:
+        return None
+    hypothesis, prob = belief.best()
+    kind = _DIRECT_FIXES.get(hypothesis.kind)
+    if kind is None or prob < DIRECT_FIX_CONFIDENCE:
+        return None
+    return Action(kind, hypothesis.server or belief.site)
 
 
 def describe(action: Action) -> str:
@@ -289,6 +382,9 @@ class SentinelAgent:
         self._featurizer = WindowFeaturizer(topology)
         self._streak = dict.fromkeys(topology.sites, 0)
         self._quiet = dict.fromkeys(topology.sites, 0)
+        self._hold_until = dict.fromkeys(topology.sites, 0)
+        self._mem: dict[str, float] = {}
+        self._served: dict[str, float] = {}
         self._levels: dict[SiteId, IntArray] = {}
         self.incidents = []
         self._by_site: dict[SiteId, IncidentRecord] = {}
@@ -311,6 +407,11 @@ class SentinelAgent:
         if self._topology is None:
             raise RuntimeError("call reset(topology) before act()")
         tick = obs.tick
+        for server, telemetry in obs.servers.items():
+            if telemetry.mem is not None:
+                self._mem[server] = telemetry.mem
+            if telemetry.served_qps is not None:
+                self._served[server] = telemetry.served_qps
         for update in obs.action_updates:
             self._absorb_update(update)
         for result in obs.probe_results:
@@ -369,7 +470,7 @@ class SentinelAgent:
             above = score >= self.config.threshold
             self._streak[site] = self._streak[site] + 1 if above else 0
             self._quiet[site] = 0 if above else self._quiet[site] + 1
-            if self._streak[site] < self.config.persistence:
+            if self._streak[site] < self.config.persistence or obs.tick < self._hold_until[site]:
                 continue
             current = self._by_site.get(site)
             if site in self._human_sites or (current is not None and current.open):
@@ -381,6 +482,19 @@ class SentinelAgent:
                 record.previous = current
             self.incidents.append(record)
             self._by_site[site] = record
+
+    def _belief(self, record: IncidentRecord, *, faults_only: bool = False) -> Belief:
+        """The posterior for ``record``'s site, checked against each server's own readings."""
+        assert self._topology is not None
+        belief = posterior(
+            self._network,
+            record.site,
+            self._topology,
+            levels=self._levels.get(record.site),
+            probes=record.probes,
+            exclude_healthy=faults_only,
+        )
+        return check_servers(belief, self._topology, self._mem, self._served)
 
     def _recurred(self, previous: IncidentRecord, tick: int) -> bool:
         """Whether a new incident on ``previous``'s site means its fix did not hold."""
@@ -402,21 +516,22 @@ class SentinelAgent:
             record.move(tick, IncidentPhase.RESOLVED, "site stopped alerting")
             return
         assert self._topology is not None
-        belief = posterior(
-            self._network,
-            record.site,
-            self._topology,
-            levels=self._levels.get(record.site),
-            probes=record.probes,
-            exclude_healthy=True,
-        )
+        belief = self._belief(record)
         choice = next_probe(self._network, belief, self._topology, probes_used=len(record.probes))
+        if choice.probe is None and not record.probes and belief.best()[0].kind == HEALTHY:
+            # "No fault found" must rest on a test: probe for the likeliest faults first.
+            faults = self._belief(record, faults_only=True)
+            choice = next_probe(self._network, faults, self._topology, probes_used=0)
         if choice.probe is not None:
             self._probing[choice.probe] = record
             requests.append(choice.probe)
             return
         record.belief = belief
         hypothesis, prob = belief.best()
+        if hypothesis.kind == HEALTHY:  # the probes found nothing wrong: a false alarm
+            record.move(tick, IncidentPhase.RESOLVED, f"no fault found ({prob:.0%} healthy)")
+            self._hold_until[record.site] = tick + self.config.false_alarm_hold
+            return
         record.wait_until = tick
         record.move(tick, IncidentPhase.PLANNING, f"{hypothesis} ({prob:.0%}, {choice.stop})")
         previous = record.previous
@@ -499,14 +614,7 @@ class SentinelAgent:
         assert self._topology is not None and self._estimate is not None
         for record in due:
             if record.phase == IncidentPhase.PLANNING:
-                record.belief = posterior(
-                    self._network,
-                    record.site,
-                    self._topology,
-                    levels=self._levels.get(record.site),
-                    probes=record.probes,
-                    exclude_healthy=True,
-                )
+                record.belief = self._belief(record)
         planned = [r for r in self._open() if r.belief is not None]
         plans = plan_incidents(
             self._estimate,
@@ -529,15 +637,21 @@ class SentinelAgent:
         requests: list[Action | ProbeRequest],
     ) -> None:
         withdrawn = record.phase == IncidentPhase.RESTORING
-        # A fix must beat the alternative: waiting, or for a withdrawn site
+        # A fix must beat waiting (score 0) and, for a withdrawn site, also
         # bringing it back as it is (the agent restores it soon either way).
-        baseline = 0.0  # waiting scores 0
+        baseline = 0.0
+        direct = None
         if withdrawn:
             back = [r.score for r in plan.ranking.ranked if _kind(r.action) == ActionKind.RESTORE]
-            baseline = max(back, default=0.0)
-        for ranked in plan.ranking.ranked:  # best first
+            baseline = max([0.0, *back])
+            direct = direct_fix(record.belief)
+        # While the site is out, the fix for its diagnosed fault comes first: it
+        # moves no traffic, and bringing the site back with the fault fails again.
+        # (Blocked actions are never ranked, so a blocked fix is simply absent.)
+        ranking = sorted(plan.ranking.ranked, key=lambda r: direct is None or r.action != direct)
+        for ranked in ranking:  # best first, after the direct fix
             action = ranked.action
-            if ranked.score <= baseline:
+            if ranked.score <= baseline and (direct is None or action != direct):
                 break
             if action is None or action in record.tried or (withdrawn and action.kind in _ROUTING):
                 continue

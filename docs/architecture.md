@@ -71,7 +71,12 @@ flowchart LR
   on healthy behaviour and raises an alert when a site looks unusual.
 - **Diagnose** keeps a probability for each possible fault using a Bayesian
   network, and chooses diagnostic probes that are expected to reduce
-  uncertainty the most per second spent.
+  uncertainty the most per second spent. "Healthy" stays one of the answers:
+  if the probes find nothing wrong, the alert was false and the incident
+  closes. Each server's own readings then rule out server faults that cannot
+  be true: a server whose memory is normal is not leaking, and one that still
+  answers queries is not down. Without this check, a site overloaded by a
+  neighbour's traffic looked like a broken server.
 - **Plan** forecasts the network's queues over a short horizon for each candidate
   action and each plausible fault, and ranks actions by the failed queries they
   are expected to prevent minus a penalty for disruption. When several sites
@@ -118,9 +123,10 @@ stateDiagram-v2
 ```
 
 A rate limit is a mitigation rather than a fix, so the agent keeps it and
-watches the site, lifting it once the site is quiet. A withdrawn site is
-repaired while it is out if the plan says so, then brought back gradually. A
-fault that returns soon after a fix is not given the same fix again.
+watches the site, lifting it once the site is quiet. A withdrawn site first
+gets the fix for its diagnosed fault (restart or repair the server, or repair
+the site), then comes back gradually. A fault that returns
+soon after a fix is not given the same fix again.
 
 ## Module map
 

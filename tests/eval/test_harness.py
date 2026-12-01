@@ -24,9 +24,9 @@ from sentinelops.policy import Preset, ScriptedApprover, build_policy
 from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario, generate
 from sentinelops.sim.actions import Action, ActionKind
-from sentinelops.sim.env import FAILURE_CAUSES, DnsEnv
+from sentinelops.sim.env import FAILURE_CAUSES, DnsEnv, EnvConfig
 from sentinelops.sim.faults import Fault, FaultKind
-from sentinelops.sim.telemetry import Observation
+from sentinelops.sim.telemetry import NoiseConfig, Observation
 from sentinelops.sim.topology import Topology, default_topology
 
 TOPO = default_topology()
@@ -236,6 +236,23 @@ def test_simulate_passes_the_policy_and_approver_to_the_environment() -> None:
     result = summarize(CRASH, "scripted", env)
     assert (result.approvals_requested, result.actions_succeeded) == (1, 1)
     assert (result.actions_blocked, result.actions_rejected) == (0, 0)
+
+
+def test_simulate_passes_the_realism_config_to_the_environment() -> None:
+    config = EnvConfig(noise=NoiseConfig(missing_prob=0.5))
+    seen: list[Observation] = []
+
+    class Watcher(ScriptedAgent):
+        def act(self, obs: Observation) -> Sequence[Action]:
+            seen.append(obs)
+            return ()
+
+    env = simulate(CRASH, Watcher({}), TOPO, config=config)
+    assert env.config is config
+    readings = [site.qps for obs in seen for site in obs.sites.values()]
+    missing = sum(value is None for value in readings) / len(readings)
+    assert 0.4 < missing < 0.6
+    assert simulate(CRASH, NoOpAgent(), TOPO).config == EnvConfig()
 
 
 def test_blocked_and_rejected_actions_are_counted() -> None:

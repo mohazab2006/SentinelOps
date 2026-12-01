@@ -160,3 +160,40 @@ def test_healthy_windows_needs_a_horizon_past_the_warmup(horizon: int) -> None:
 
 def test_healthy_windows_with_no_seeds_is_empty() -> None:
     assert healthy_windows(TOPO, seeds=[], horizon=300).shape == (0, N_FEATURES)
+
+
+# ------------------------------------------- precomputed scoring = scikit-learn
+
+
+def _sklearn_scores(detector: IsolationDetector, rows: np.ndarray) -> np.ndarray:
+    assert detector._forest is not None
+    return -detector._forest.score_samples(rows)
+
+
+def test_scores_equal_scikit_learns_exactly(
+    detector: IsolationDetector, healthy: np.ndarray
+) -> None:
+    rng = np.random.default_rng(1)
+    far = healthy[:50] * rng.uniform(0.0, 3.0, size=(50, N_FEATURES))
+    for rows in (healthy[:500], far, healthy[:1]):
+        np.testing.assert_array_equal(detector.score(rows), _sklearn_scores(detector, rows))
+
+
+def test_one_sample_trees_score_like_scikit_learn(healthy: np.ndarray) -> None:
+    detector = IsolationDetector(n_estimators=5, max_samples=1).fit(healthy[:20])
+    np.testing.assert_array_equal(
+        detector.score(healthy[:3]), _sklearn_scores(detector, healthy[:3])
+    )
+
+
+def test_feature_subsampled_forest_scores_like_scikit_learn(healthy: np.ndarray) -> None:
+    from sklearn.ensemble import IsolationForest
+
+    detector = IsolationDetector(n_estimators=20)
+    forest = IsolationForest(n_estimators=20, max_samples=64, max_features=0.5, random_state=0)
+    forest.fit(healthy)
+    detector._forest, detector._n_features = forest, healthy.shape[1]
+    detector._prepare_scoring(forest)
+    np.testing.assert_array_equal(
+        detector.score(healthy[:40]), _sklearn_scores(detector, healthy[:40])
+    )

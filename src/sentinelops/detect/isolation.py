@@ -27,6 +27,21 @@ from sentinelops.sim.telemetry import Observation
 from sentinelops.sim.topology import Topology
 
 FloatArray = npt.NDArray[np.float64]
+IntArray = npt.NDArray[np.intp]
+
+
+def _average_path_length(n_samples: npt.NDArray[np.float64]) -> FloatArray:
+    """Average path length of an unsuccessful search in a tree of ``n`` points.
+
+    The same formula as scikit-learn's Isolation Forest: 0 for one point, 1 for
+    two, otherwise ``2 (ln(n - 1) + gamma) - 2 (n - 1) / n``.
+    """
+    n = np.asarray(n_samples, dtype=np.float64)
+    lengths = np.zeros_like(n)
+    lengths[n == 2] = 1.0
+    many = n > 2
+    lengths[many] = 2.0 * (np.log(n[many] - 1.0) + np.euler_gamma) - 2.0 * (n[many] - 1.0) / n[many]
+    return lengths
 
 
 def _as_matrix(x: FloatArray, what: str) -> FloatArray:
@@ -65,6 +80,8 @@ class IsolationDetector:
         self.seed = seed
         self._forest: IsolationForest | None = None
         self._n_features = 0
+        self._trees: list[tuple[object, IntArray | None, FloatArray]] = []
+        self._denominator = 1.0
 
     @property
     def fitted(self) -> bool:
@@ -95,7 +112,33 @@ class IsolationDetector:
         forest.fit(data)
         self._forest = forest
         self._n_features = data.shape[1]
+        self._prepare_scoring(forest)
         return self
+
+    def _prepare_scoring(self, forest: IsolationForest) -> None:
+        """Precompute, per tree, the path length each leaf adds to a row's depth.
+
+        Scoring then walks each tree once with its compiled ``apply`` and sums
+        table lookups. It gives the same numbers as scikit-learn's
+        ``score_samples``, which validates the input and sets up a parallel job
+        for every tree on every call: most of the agent's time when it scores
+        six windows a tick.
+        """
+        self._trees = []
+        for estimator, features in zip(
+            forest.estimators_, forest.estimators_features_, strict=True
+        ):
+            tree = estimator.tree_
+            leaf_depth = (
+                tree.compute_node_depths()
+                + _average_path_length(tree.n_node_samples.astype(np.float64))
+                - 1.0
+            )
+            columns = None if len(features) == self._n_features else np.asarray(features)
+            self._trees.append((tree, columns, leaf_depth))
+        self._denominator = float(
+            len(forest.estimators_) * _average_path_length(np.array([forest.max_samples_]))[0]
+        )
 
     def score(self, x: FloatArray) -> FloatArray:
         """Return an anomaly score per row: **higher means more anomalous**.
@@ -120,7 +163,14 @@ class IsolationDetector:
         data = _as_matrix(x, "input")
         if data.shape[1] != self._n_features:
             raise ValueError(f"expected {self._n_features} feature columns, got {data.shape[1]}")
-        scores: FloatArray = -np.asarray(self._forest.score_samples(data), dtype=np.float64)
+        rows = np.ascontiguousarray(data, dtype=np.float32)
+        depths = np.zeros(rows.shape[0])
+        for tree, columns, leaf_depth in self._trees:
+            subset = rows if columns is None else np.ascontiguousarray(rows[:, columns])
+            depths += leaf_depth[tree.apply(subset)]  # type: ignore[attr-defined]
+        if self._denominator == 0.0:  # one-row trees isolate nothing: neutral 0.5, as sklearn
+            return np.full(rows.shape[0], 0.5)
+        scores: FloatArray = 2.0 ** (-depths / self._denominator)
         return scores
 
 

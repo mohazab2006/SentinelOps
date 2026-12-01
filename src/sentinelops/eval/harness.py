@@ -33,7 +33,7 @@ from sentinelops.policy.approvals import ScriptedApprover
 from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.actions import ActionStatus
-from sentinelops.sim.env import FAILURE_CAUSES, DnsEnv
+from sentinelops.sim.env import FAILURE_CAUSES, DnsEnv, EnvConfig
 from sentinelops.sim.topology import Topology
 
 AGENTS: Mapping[str, str] = MappingProxyType(
@@ -133,6 +133,7 @@ def simulate(
     *,
     policy: RuleSet | None = None,
     approver: ScriptedApprover | None = None,
+    config: EnvConfig | None = None,
 ) -> DnsEnv:
     """Run ``agent`` on ``scenario`` from the first tick to the last.
 
@@ -146,6 +147,9 @@ def simulate(
         policy: Operator policy the environment enforces; ``None`` allows
             every action.
         approver: Answers approval requests; ``None`` leaves them pending.
+        config: Realism settings of the simulation, such as monitoring noise
+            and missing readings (for stress tests); ``None`` uses the
+            defaults.
 
     Returns:
         The finished environment, for its event log and ground truth.
@@ -158,6 +162,7 @@ def simulate(
         scenario.faults,
         scenario.horizon,
         seed=scenario.seed,
+        config=config,
         policy=policy,
         approver=approver,
     )

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 
+import numpy as np
 import pytest
 
 from sentinelops.agent.base import Agent, PolicyAware
@@ -13,13 +15,16 @@ from sentinelops.agent.sentinel import (
     SentinelAgent,
     SentinelConfig,
     SentinelModels,
+    check_servers,
     describe,
+    direct_fix,
     fit_models,
     handoff_input,
 )
+from sentinelops.diagnose.inference import Belief, hypotheses
 from sentinelops.eval.harness import make_agent, simulate
 from sentinelops.policy import Preset, ScriptedApprover, build_policy
-from sentinelops.policy.rules import RuleSet
+from sentinelops.policy.rules import Decision, Rule, RuleSet
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.actions import Action, ActionKind, ActionStatus, ActionUpdate
 from sentinelops.sim.env import DnsEnv
@@ -345,3 +350,97 @@ def test_a_fix_that_fails_while_withdrawn_is_not_tried_again(models: SentinelMod
     record.action = repair
     _feed(models, record, ActionStatus.FAILED, SentinelConfig(max_attempts=2))
     assert record.phase == IncidentPhase.ESCALATED
+
+
+# ------------------------------------------------- false alarms and server checks
+
+
+def _belief(site: str, weights: dict[str, float]) -> Belief:
+    """A belief over ``site``'s hypotheses with the given weights (others 0), normalised."""
+    hyps = hypotheses(site, TOPO)
+    probs = np.array([weights.get(str(h), 0.0) for h in hyps])
+    return Belief(SiteId(site), hyps, probs / probs.sum())
+
+
+def _probs(belief: Belief) -> dict[str, float]:
+    return {
+        str(h): round(p, 6)
+        for h, p in zip(belief.hypotheses, belief.probs.tolist(), strict=True)
+        if p
+    }
+
+
+def test_a_leak_on_a_server_with_normal_memory_is_ruled_out() -> None:
+    belief = _belief("lon", {"exhaustion on lon-2": 0.9, "benign_surge": 0.1})
+    checked = check_servers(belief, TOPO, {"lon-1": 0.31, "lon-2": 0.33}, {})
+    assert _probs(checked) == {"benign_surge": 1.0}
+    leaking = check_servers(belief, TOPO, {"lon-2": 0.62}, {})
+    assert leaking is belief  # memory shows the leak: nothing changes
+
+
+def test_a_server_still_answering_is_not_down() -> None:
+    belief = _belief("yyz", {"hardware on yyz-1": 0.6, "hardware on yyz-2": 0.3, "flood": 0.1})
+    # yyz-2 answers nothing, yyz-1 is the busiest: only yyz-2 can be down
+    checked = check_servers(belief, TOPO, {}, {"yyz-1": 2400.0, "yyz-2": 0.0})
+    assert _probs(checked) == {"hardware on yyz-2": 0.75, "flood": 0.25}
+
+
+def test_server_checks_keep_what_they_cannot_judge() -> None:
+    belief = _belief("yyz", {"crash on yyz-1": 0.5, "exhaustion on yyz-2": 0.5})
+    assert check_servers(belief, TOPO, {}, {}) is belief  # no readings yet
+    idle = {"yyz-1": 0.0, "yyz-2": 0.0}
+    assert check_servers(belief, TOPO, {}, idle) is belief  # no traffic: nothing to compare
+    everything = check_servers(belief, TOPO, {"yyz-2": 0.3}, {"yyz-1": 900.0, "yyz-2": 950.0})
+    assert everything is belief  # every hypothesis ruled out: keep the belief as it was
+
+
+@pytest.mark.parametrize(
+    ("weights", "expected"),
+    [
+        ({"crash on par-2": 0.96, "flood": 0.04}, Action(ActionKind.RESTART, "par-2")),
+        ({"exhaustion on par-1": 0.8, "flood": 0.2}, Action(ActionKind.RESTART, "par-1")),
+        ({"hardware on par-2": 0.7, "flood": 0.3}, Action(ActionKind.REQUEST_REPAIR, "par-2")),
+        ({"site_outage": 1.0}, Action(ActionKind.REQUEST_REPAIR, "par")),
+        ({"path_loss": 0.99, "flood": 0.01}, None),
+        ({"crash on par-2": 0.4, "flood": 0.35, "path_loss": 0.25}, None),
+    ],
+)
+def test_a_withdrawn_site_gets_the_fix_for_its_diagnosed_fault(
+    weights: dict[str, float], expected: Action | None
+) -> None:
+    assert direct_fix(_belief("par", weights)) == expected
+    assert direct_fix(None) is None
+
+
+def test_a_withdrawn_site_is_fixed_before_it_comes_back(models: SentinelModels) -> None:
+    outage = Fault(FaultKind.SITE_OUTAGE, "fra", 300, None, 1.0)
+    agent, env = _run(models, (outage,), horizon=1300)
+    record = _on(agent, "fra")[0]
+    assert ("request_repair", "fra") in _sent(env)
+    assert ("restart", "fra-1") not in _sent(env) and ("restart", "fra-2") not in _sent(env)
+    assert record.phase == IncidentPhase.RESOLVED
+
+
+def test_a_false_alarm_is_closed_and_its_site_held_quiet(models: SentinelModels) -> None:
+    config = SentinelConfig(threshold=0.0)  # every window alerts: only false alarms
+    agent, env = _run(models, (), horizon=300, config=config)
+    assert agent.incidents and not _sent(env)
+    for record in agent.incidents:
+        assert record.phase == IncidentPhase.RESOLVED
+        assert _reasons(record)[-1].startswith("no fault found")
+    for site in TOPO.sites:
+        opened = [r.opened for r in _on(agent, site)]
+        assert all(b - a >= config.false_alarm_hold for a, b in itertools.pairwise(opened))
+
+
+def test_a_withdrawn_site_whose_fix_is_blocked_comes_back_unfixed(models: SentinelModels) -> None:
+    no_repairs = RuleSet(
+        [Rule(Decision.BLOCK, kinds=frozenset({ActionKind.REQUEST_REPAIR}))],
+        default=Decision.ALLOW,
+    )
+    outage = Fault(FaultKind.SITE_OUTAGE, "fra", 300, None, 1.0)
+    agent, env = _run(models, (outage,), horizon=700, policy=no_repairs)
+    record = _on(agent, "fra")[0]
+    assert ("withdraw", "fra") in _sent(env)
+    assert not any(kind == "request_repair" for kind, _ in _sent(env))
+    assert any(reason.startswith("nothing to fix while out") for reason in _reasons(record))
