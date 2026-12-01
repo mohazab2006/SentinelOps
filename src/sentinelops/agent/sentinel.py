@@ -42,7 +42,7 @@ from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
 from sentinelops.diagnose.bn import DiagnosisNetwork, IntArray, fit_network
 from sentinelops.diagnose.inference import Belief, posterior
-from sentinelops.diagnose.probing import next_probe
+from sentinelops.diagnose.probing import DEFAULT_CONFIDENCE, next_probe
 from sentinelops.eval.dataset import HEALTHY, build_dataset
 from sentinelops.eval.splits import Split, split_of
 from sentinelops.plan.forecast import (
@@ -167,7 +167,11 @@ class SentinelConfig:
         restore_after: Ticks to wait, once nothing is left to fix on a
             withdrawn site, before bringing it back.
         false_alarm_hold: After an incident closes because the probes found
-            nothing wrong, its site opens no new incident for this long.
+            nothing wrong, its site opens no new incident for this long while
+            the diagnosis network, from the site's readings alone, still finds
+            it healthy. Noisy monitoring can keep a healthy site above the
+            alert threshold, so a fault starting during the hold is caught by
+            its symptoms, not left waiting for the hold to end.
         recurrence_ticks: An incident that opens on a site this soon after the
             previous one there was resolved, and is diagnosed as the same fault,
             does not repeat the restarts and repairs that resolved it: they did
@@ -176,11 +180,20 @@ class SentinelConfig:
             after each later one.
         max_restores: Rolled-back restores before the incident is escalated.
         deadline_ticks: Time an incident is given, for prioritisation.
+        confidence: Probability of the likeliest hypothesis at which the agent
+            stops probing and acts.
+        repair_confidence: The same, when the likeliest fault is cleared by a
+            repair (hardware or a site outage). A repair takes hundreds of ticks
+            and a wrong one fixes nothing, while a probe takes 2-15, so a
+            diagnosis that sends one must be surer: a crashed server's DNS
+            probe times out 2% of the time, as dead hardware's does, and one
+            such timeout alone reads as "hardware, 96%".
         ranking: Action-ranking settings; defaults if ``None``.
         forecast: Forecast settings; defaults if ``None``.
 
     Raises:
-        ValueError: If a count is below 1 or a wait is negative.
+        ValueError: If a count is below 1, a wait is negative or a
+            confidence is outside (0, 1].
     """
 
     threshold: float = ALERT_THRESHOLD
@@ -194,6 +207,8 @@ class SentinelConfig:
     restore_backoff: int = 120
     max_restores: int = 3
     deadline_ticks: int = DEFAULT_DEADLINE_TICKS
+    confidence: float = DEFAULT_CONFIDENCE
+    repair_confidence: float = 0.99
     ranking: RankingConfig | None = None
     forecast: ForecastConfig | None = None
 
@@ -211,6 +226,9 @@ class SentinelConfig:
         ):
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
+        for name in ("confidence", "repair_confidence"):
+            if not 0.0 < getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} must be in (0, 1], got {getattr(self, name)}")
 
 
 DIRECT_FIX_CONFIDENCE = 0.5
@@ -470,7 +488,9 @@ class SentinelAgent:
             above = score >= self.config.threshold
             self._streak[site] = self._streak[site] + 1 if above else 0
             self._quiet[site] = 0 if above else self._quiet[site] + 1
-            if self._streak[site] < self.config.persistence or obs.tick < self._hold_until[site]:
+            if self._streak[site] < self.config.persistence:
+                continue
+            if obs.tick < self._hold_until[site] and self._looks_healthy(site):
                 continue
             current = self._by_site.get(site)
             if site in self._human_sites or (current is not None and current.open):
@@ -482,6 +502,12 @@ class SentinelAgent:
                 record.previous = current
             self.incidents.append(record)
             self._by_site[site] = record
+
+    def _looks_healthy(self, site: SiteId) -> bool:
+        """Whether the network, from ``site``'s latest window alone, finds nothing wrong."""
+        assert self._topology is not None
+        belief = posterior(self._network, site, self._topology, levels=self._levels.get(site))
+        return belief.best()[0].kind == HEALTHY
 
     def _belief(self, record: IncidentRecord, *, faults_only: bool = False) -> Belief:
         """The posterior for ``record``'s site, checked against each server's own readings."""
@@ -517,11 +543,23 @@ class SentinelAgent:
             return
         assert self._topology is not None
         belief = self._belief(record)
-        choice = next_probe(self._network, belief, self._topology, probes_used=len(record.probes))
+        choice = next_probe(
+            self._network,
+            belief,
+            self._topology,
+            probes_used=len(record.probes),
+            confidence=self._confidence(belief),
+        )
         if choice.probe is None and not record.probes and belief.best()[0].kind == HEALTHY:
             # "No fault found" must rest on a test: probe for the likeliest faults first.
             faults = self._belief(record, faults_only=True)
-            choice = next_probe(self._network, faults, self._topology, probes_used=0)
+            choice = next_probe(
+                self._network,
+                faults,
+                self._topology,
+                probes_used=0,
+                confidence=self._confidence(faults),
+            )
         if choice.probe is not None:
             self._probing[choice.probe] = record
             requests.append(choice.probe)
@@ -543,6 +581,12 @@ class SentinelAgent:
         if previous is not None and same_cause:  # the same fault again: its fix did not hold
             record.tried |= previous.fixes
             record.note(tick, "same fault soon after a fix; not repeating that fix")
+
+    def _confidence(self, belief: Belief) -> float:
+        """How sure the agent must be of ``belief``'s likeliest hypothesis to act on it."""
+        if _DIRECT_FIXES.get(belief.best()[0].kind) == ActionKind.REQUEST_REPAIR:
+            return self.config.repair_confidence
+        return self.config.confidence
 
     def _watch(
         self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]

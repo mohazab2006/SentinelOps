@@ -110,9 +110,11 @@ def test_models_are_never_fitted_on_tune_or_test_runs() -> None:
         {"restore_after": -1},
         {"restore_backoff": -1},
         {"deadline_ticks": -1},
+        {"confidence": 0.0},
+        {"repair_confidence": 1.01},
     ],
 )
-def test_bad_settings_are_rejected(changes: dict[str, int]) -> None:
+def test_bad_settings_are_rejected(changes: dict[str, float]) -> None:
     with pytest.raises(ValueError, match=next(iter(changes))):
         SentinelConfig(**changes)  # type: ignore[arg-type]
 
@@ -412,6 +414,53 @@ def test_a_withdrawn_site_gets_the_fix_for_its_diagnosed_fault(
     assert direct_fix(None) is None
 
 
+@pytest.mark.parametrize(
+    ("weights", "needed"),
+    [
+        ({"hardware on yyz-1": 0.96, "crash on yyz-1": 0.04}, 0.99),
+        ({"site_outage": 0.95, "path_loss": 0.05}, 0.99),
+        ({"crash on yyz-1": 0.96, "hardware on yyz-1": 0.04}, 0.9),
+        ({"flood": 0.95, "benign_surge": 0.05}, 0.9),
+    ],
+)
+def test_a_diagnosis_that_sends_a_repair_must_be_surer(
+    models: SentinelModels, weights: dict[str, float], needed: float
+) -> None:
+    agent = SentinelAgent(models)
+    agent.reset(TOPO)
+    assert agent._confidence(_belief("yyz", weights)) == needed
+
+
+def _diagnose_once(
+    models: SentinelModels, belief: Belief, monkeypatch: pytest.MonkeyPatch, config: SentinelConfig
+) -> tuple[SentinelAgent, IncidentRecord]:
+    """One tick of an incident that is diagnosing with ``belief``."""
+    agent = SentinelAgent(models, config)
+    agent.reset(TOPO)
+    record = IncidentRecord(0, SiteId("yyz"), opened=1, deadline=601)
+    record.move(1, IncidentPhase.DIAGNOSING, "diagnosing")
+    agent.incidents.append(record)
+    monkeypatch.setattr(agent, "_belief", lambda record, faults_only=False: belief)
+    agent.act(DnsEnv(TOPO, (), 10, seed=0).reset())
+    return agent, record
+
+
+def test_one_flaked_probe_is_not_enough_to_send_a_crash_to_repair(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A crashed server refuses DNS queries; 2% of probes time out on their own, as
+    # dead hardware's do. One such timeout reads as "hardware, 96%".
+    flaked = _belief("yyz", {"hardware on yyz-1": 0.96, "crash on yyz-1": 0.04})
+    agent, record = _diagnose_once(models, flaked, monkeypatch, SentinelConfig())
+    assert record.phase == IncidentPhase.DIAGNOSING
+    assert list(agent._probing.values()) == [record]  # it checks again before a long repair
+
+    lax = SentinelConfig(repair_confidence=0.9)  # the old rule: 90% for every fault
+    _, record = _diagnose_once(models, flaked, monkeypatch, lax)
+    assert record.action == Action(ActionKind.REQUEST_REPAIR, "yyz-1")  # a long, useless repair
+    assert _reasons(record)[2].startswith("hardware on yyz-1 (96%")
+
+
 def test_a_withdrawn_site_is_fixed_before_it_comes_back(models: SentinelModels) -> None:
     outage = Fault(FaultKind.SITE_OUTAGE, "fra", 300, None, 1.0)
     agent, env = _run(models, (outage,), horizon=1300)
@@ -431,6 +480,23 @@ def test_a_false_alarm_is_closed_and_its_site_held_quiet(models: SentinelModels)
     for site in TOPO.sites:
         opened = [r.opened for r in _on(agent, site)]
         assert all(b - a >= config.false_alarm_hold for a, b in itertools.pairwise(opened))
+
+
+def test_a_fault_during_a_false_alarm_hold_is_caught_by_its_symptoms(
+    models: SentinelModels,
+) -> None:
+    # Every window alerting is what very noisy monitoring looks like: each site
+    # keeps raising false alarms and is held quiet after each one. A crash that
+    # starts while yyz is held must not wait for the hold to end.
+    config = SentinelConfig(threshold=0.0)
+    agent, env = _run(models, (CRASH,), config=config)
+    held = [r for r in _on(agent, "yyz") if r.opened < CRASH.onset]
+    assert held and _reasons(held[-1])[-1].startswith("no fault found")
+    hold_ends = held[-1].history[-1].tick + config.false_alarm_hold
+    (crash,) = [r for r in _on(agent, "yyz") if any("crash on yyz-1" in s for s in _reasons(r))]
+    assert CRASH.onset <= crash.opened < hold_ends
+    assert ("restart", "yyz-1") in _sent(env)
+    assert env.truth.cleared == {0}
 
 
 def test_a_withdrawn_site_whose_fix_is_blocked_comes_back_unfixed(models: SentinelModels) -> None:

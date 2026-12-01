@@ -76,7 +76,13 @@ flowchart LR
   closes. Each server's own readings then rule out server faults that cannot
   be true: a server whose memory is normal is not leaking, and one that still
   answers queries is not down. Without this check, a site overloaded by a
-  neighbour's traffic looked like a broken server.
+  neighbour's traffic looked like a broken server. The agent probes until the
+  likeliest fault reaches 90%, or 99% when its fix is a repair: a repair takes
+  hundreds of ticks and a probe a few, and one DNS probe to a crashed server
+  that times out by chance otherwise reads as dead hardware. A site whose
+  alert was false is held quiet for a while, but only while its readings still
+  look healthy to the network, so on noisy monitoring that keeps every site
+  above the detector's threshold a real fault is still caught at once.
 - **Plan** forecasts the network's queues over a short horizon for each candidate
   action and each plausible fault, and ranks actions by the failed queries they
   are expected to prevent minus a penalty for disruption. When several sites
