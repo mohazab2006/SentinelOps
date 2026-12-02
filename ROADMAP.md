@@ -13,7 +13,7 @@ Task IDs are prefixed by owner: **M** = Mohamed Azab, **Y** = Yassin Koubeisy.
 | [M1 — Simulator and baseline](#m1--simulator-and-baseline) | Nov 9 – Nov 15 | 🟢 Complete |
 | [M2 — Learned models](#m2--learned-models) | Nov 16 – Nov 22 | 🟢 Complete |
 | [M3 — Decision-making agent](#m3--decision-making-agent) | Nov 23 – Nov 29 | 🟢 Complete |
-| [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | 🟡 In progress (2/8) |
+| [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | 🟡 In progress (3/8) |
 | [M5 — Release](#m5--release) | Dec 5 – Dec 11 | ⚪ Planned |
 
 Key dates: feature freeze **Dec 4** · live demonstration **Dec 7 – 11** ·
@@ -73,7 +73,7 @@ report from held-out seeds.
 - [x] ~~M4.1 Parallel experiment runner and paired bootstrap confidence intervals ([#25](https://github.com/mohazab2006/SentinelOps/issues/25))~~ — Mohamed · Dec 1
 - [x] ~~Y4.1 Stress scenarios: noise, missing readings and overlapping faults ([#26](https://github.com/mohazab2006/SentinelOps/issues/26))~~ — Yassin · Dec 1
 - [ ] M4.2 Ablations: fixed probe order and site-local forecasting ([#27](https://github.com/mohazab2006/SentinelOps/issues/27)) — Mohamed
-- [ ] Y4.2 Autonomy-preset comparison experiment ([#28](https://github.com/mohazab2006/SentinelOps/issues/28)) — Yassin
+- [x] ~~Y4.2 Autonomy-preset comparison experiment ([#28](https://github.com/mohazab2006/SentinelOps/issues/28))~~ — Yassin · Dec 2
 - [ ] M4.3 Report figures ([#29](https://github.com/mohazab2006/SentinelOps/issues/29)) — Mohamed
 - [ ] Y4.3 Incident report data (before/after series) ([#30](https://github.com/mohazab2006/SentinelOps/issues/30)) — Yassin
 - [ ] M4.4 Chaos injection, replay and evaluation views in the console ([#31](https://github.com/mohazab2006/SentinelOps/issues/31)) — Mohamed
