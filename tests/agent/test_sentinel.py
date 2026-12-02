@@ -510,3 +510,73 @@ def test_a_withdrawn_site_whose_fix_is_blocked_comes_back_unfixed(models: Sentin
     assert ("withdraw", "fra") in _sent(env)
     assert not any(kind == "request_repair" for kind, _ in _sent(env))
     assert any(reason.startswith("nothing to fix while out") for reason in _reasons(record))
+
+
+# ------------------------------------------------------------------ rate-limited incidents
+
+FLOODED = {"flood": 0.92, "benign_surge": 0.08}
+
+
+def _limited(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch, now: dict[str, float]
+) -> tuple[SentinelAgent, IncidentRecord, list[Action | ProbeRequest]]:
+    """One planning tick of yyz, rate-limited as a flood, whose readings now say ``now``."""
+    agent = SentinelAgent(models)
+    agent.reset(TOPO)
+    record = IncidentRecord(0, SiteId("yyz"), opened=1, deadline=601)
+    record.move(1, IncidentPhase.PLANNING, "rate limit yyz succeeded; watching")
+    record.rate_limited = True
+    record.belief = _belief("yyz", FLOODED)
+    agent.incidents.append(record)
+    agent._limits[SiteId("yyz")] = 6000.0
+    monkeypatch.setattr(agent, "_belief", lambda record, faults_only=False: _belief("yyz", now))
+    sent = list(agent.act(DnsEnv(TOPO, (), 10, seed=0).reset()))
+    return agent, record, sent
+
+
+def test_readings_a_rate_limit_distorts_do_not_send_a_repair(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under noisy monitoring, the queries a limit drops read like a site outage.
+    # Acting on that sends a long repair to a site that only has a flood.
+    _, record, sent = _limited(models, monkeypatch, {"site_outage": 0.97, "flood": 0.03})
+    assert record.phase == IncidentPhase.DIAGNOSING  # checked with probes first
+    assert record.history[-1].reason == "readings point to site_outage while rate-limited; probing"
+    assert record.probes == [] and not sent
+    assert str(record.belief.best()[0]) == "flood"  # type: ignore[union-attr]
+
+
+def test_a_rate_limited_incident_keeps_the_diagnosis_behind_its_limit(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, record, _ = _limited(models, monkeypatch, {"benign_surge": 0.9, "flood": 0.1})
+    assert record.phase != IncidentPhase.DIAGNOSING
+    assert _probs(record.belief) == _probs(_belief("yyz", FLOODED))  # type: ignore[arg-type]
+
+
+def test_a_rate_limited_incident_follows_readings_of_the_same_fault(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = {"flood": 0.99, "benign_surge": 0.01}
+    _, record, _ = _limited(models, monkeypatch, now)
+    assert _probs(record.belief) == _probs(_belief("yyz", now))  # type: ignore[arg-type]
+
+
+def test_a_rate_limit_is_lifted_when_its_incident_proves_a_false_alarm(
+    models: SentinelModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = SentinelAgent(models)
+    agent.reset(TOPO)
+    record = IncidentRecord(0, SiteId("yyz"), opened=1, deadline=601)
+    record.move(1, IncidentPhase.DIAGNOSING, "readings point to site_outage while rate-limited")
+    record.rate_limited = True
+    ok = ProbeRequest(ProbeKind.LOCAL_DNS, "yyz-1")
+    record.probes = [ProbeResult(ok, 1, 2, ProbeOutcome.OK)]
+    agent.incidents.append(record)
+    agent._limits[SiteId("yyz")] = 6000.0
+    monkeypatch.setattr(
+        agent, "_belief", lambda record, faults_only=False: _belief("yyz", {"healthy": 1.0})
+    )
+    sent = agent.act(DnsEnv(TOPO, (), 10, seed=0).reset())
+    assert record.phase == IncidentPhase.RESOLVED
+    assert Action(ActionKind.CLEAR_RATE_LIMIT, "yyz") in sent

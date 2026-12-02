@@ -124,12 +124,16 @@ stateDiagram-v2
   Verifying --> Diagnosing: checks fail
   Restoring --> Resolved: back at 100% and healthy
   Planning --> Resolved: site went quiet
+  Planning --> Diagnosing: rate-limited site reads as a new fault
   Restoring --> Escalated: restores keep rolling back
   Diagnosing --> Escalated: fixes keep failing
 ```
 
 A rate limit is a mitigation rather than a fix, so the agent keeps it and
-watches the site, lifting it once the site is quiet. A withdrawn site first
+watches the site, lifting it once the site is quiet. The queries a limit drops
+look like an outage in the site's readings, so while it holds, the diagnosis
+behind it stands; readings that come to point to a fault needing a restart or a
+repair are checked with probes before anything is done. A withdrawn site first
 gets the fix for its diagnosed fault (restart or repair the server, or repair
 the site), then comes back gradually. A fault that returns
 soon after a fix is not given the same fix again.

@@ -567,6 +567,7 @@ class SentinelAgent:
         record.belief = belief
         hypothesis, prob = belief.best()
         if hypothesis.kind == HEALTHY:  # the probes found nothing wrong: a false alarm
+            self._lift_limit(record, tick, requests)
             record.move(tick, IncidentPhase.RESOLVED, f"no fault found ({prob:.0%} healthy)")
             self._hold_until[record.site] = tick + self.config.false_alarm_hold
             return
@@ -597,12 +598,19 @@ class SentinelAgent:
         """
         if record.action is not None or self._quiet[record.site] < self.config.quiet_ticks:
             return
-        if record.rate_limited and record.site in self._limits:
-            lift = Action(ActionKind.CLEAR_RATE_LIMIT, record.site)
-            self._sent[lift] = record
-            requests.append(lift)
-            record.note(tick, describe(lift))
+        self._lift_limit(record, tick, requests)
         record.move(tick, IncidentPhase.RESOLVED, "site stopped alerting")
+
+    def _lift_limit(
+        self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]
+    ) -> None:
+        """Lift the rate limit ``record`` set on its site, if it is still in place."""
+        if not (record.rate_limited and record.site in self._limits):
+            return
+        lift = Action(ActionKind.CLEAR_RATE_LIMIT, record.site)
+        self._sent[lift] = record
+        requests.append(lift)
+        record.note(tick, describe(lift))
 
     def _verify(self, record: IncidentRecord, obs: Observation) -> None:
         assert record.verifier is not None
@@ -658,7 +666,10 @@ class SentinelAgent:
         assert self._topology is not None and self._estimate is not None
         for record in due:
             if record.phase == IncidentPhase.PLANNING:
-                record.belief = self._belief(record)
+                self._refresh_belief(record, obs.tick)
+        due = [r for r in due if r.phase != IncidentPhase.DIAGNOSING]  # sent back to probe
+        if not due:
+            return
         planned = [r for r in self._open() if r.belief is not None]
         plans = plan_incidents(
             self._estimate,
@@ -672,6 +683,26 @@ class SentinelAgent:
         by_site = {plan.incident.site: plan for plan in plans}
         for record in due:
             self._choose(record, by_site[record.site], obs.tick, requests)
+
+    def _refresh_belief(self, record: IncidentRecord, tick: int) -> None:
+        """Update a planning incident's diagnosis from the site's latest windows.
+
+        A rate limit the incident set changes the very readings the network
+        reads: the queries it drops look like an outage or a broken server. So
+        while the limit holds, the diagnosis that justified it stands. If the
+        readings come to point to a fault with a direct fix (a restart or a
+        repair), that is checked with probes before anything is done, since a
+        limit can mimic the symptoms but not the probe results.
+        """
+        belief = self._belief(record)
+        new = belief.best()[0]
+        held = record.belief
+        if not record.rate_limited or held is None or new.kind == held.best()[0].kind:
+            record.belief = belief
+        elif new.kind in _DIRECT_FIXES:
+            record.probes.clear()
+            reason = f"readings point to {new} while rate-limited; probing"
+            record.move(tick, IncidentPhase.DIAGNOSING, reason)
 
     def _choose(
         self,
