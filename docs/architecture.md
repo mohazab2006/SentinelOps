@@ -155,6 +155,7 @@ All code lives in the `sentinelops` package under `src/`.
 | `agent` | The SentinelOps agent that wires the loop together | Mohamed |
 | `agent` (handoff) | Engineer handoff reports | Yassin |
 | `baselines` | Threshold-rule baseline agent | Yassin |
+| `baselines` (ablations) | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
 | `eval` | Experiment runner and statistics | Mohamed |
 | `api` | API for the operations console | Mohamed |
 | `web` | Operations console with a live globe of site health | Mohamed |
@@ -469,3 +470,11 @@ digests match); the models are fitted once and sent to the workers. For each
 metric it reports the mean paired difference and its percentile-bootstrap
 interval per family and over all scenarios. The test split needs `--final`, so
 it cannot be used while tuning by accident.
+
+Two ablations measure what single parts of SentinelOps are worth. Each is the
+full agent with one part replaced, compared with the full agent on the same
+scenarios. `fixed_probes` runs its probes in a fixed order (the site's probes,
+then each server's) instead of the most informative one first, with the same
+budget and stopping rule. `local_forecast` ranks actions by the failed queries
+they save at the incident's own site only, ignoring the queries a withdrawal
+pushes onto the neighbouring sites.

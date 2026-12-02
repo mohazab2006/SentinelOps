@@ -28,7 +28,7 @@ from typing import Any, TypeVar
 
 from sentinelops.agent.base import Agent
 from sentinelops.agent.sentinel import SentinelAgent, SentinelModels, default_models
-from sentinelops.eval.harness import RunResult, make_agent, simulate, summarize
+from sentinelops.eval.harness import RunResult, agent_class, make_agent, simulate, summarize
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.env import EnvConfig
 from sentinelops.sim.topology import default_topology
@@ -85,13 +85,18 @@ def _install_models(models: SentinelModels | None) -> None:
     _worker_models = models
 
 
+def uses_models(agent: str) -> bool:
+    """Whether the agent called ``agent`` is SentinelOps or an ablation of it (needs its models)."""
+    return issubclass(agent_class(agent), SentinelAgent)
+
+
 def run_job(job: Job) -> RunResult:
     """Run one job with a fresh agent and score it.
 
-    A ``"sentinel"`` agent uses the models sent by the parent if there are any.
+    SentinelOps and its ablations use the models sent by the parent if there are any.
     """
-    if job.agent == SentinelAgent.name and _worker_models is not None:
-        agent: Agent = SentinelAgent(_worker_models)
+    if _worker_models is not None and uses_models(job.agent):
+        agent: Agent = agent_class(job.agent)(_worker_models)
     else:
         agent = make_agent(job.agent)
     env = simulate(job.scenario, agent, default_topology(), config=job.config)
@@ -160,10 +165,11 @@ def run_jobs(
 ) -> list[RunResult]:
     """Run episodes in parallel; results are in job order.
 
-    If any job runs SentinelOps, its default models are fitted here first
-    (or reused if this process already has them) and shared with the workers.
+    If any job runs SentinelOps or an ablation of it, the default models are
+    fitted here first (or reused if this process already has them) and shared
+    with the workers.
     """
-    needs_models = any(job.agent == SentinelAgent.name for job in jobs)
+    needs_models = any(uses_models(job.agent) for job in jobs)
     models = default_models() if needs_models else None
     return run_parallel(
         run_job,

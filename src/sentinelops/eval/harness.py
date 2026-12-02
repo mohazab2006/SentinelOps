@@ -41,6 +41,8 @@ AGENTS: Mapping[str, str] = MappingProxyType(
         "noop": "sentinelops.agent.base:NoOpAgent",
         "rules": "sentinelops.baselines.rules_agent:RuleBasedAgent",
         "sentinel": "sentinelops.agent.sentinel:SentinelAgent",
+        "fixed_probes": "sentinelops.baselines.ablations:FixedProbeOrderAgent",
+        "local_forecast": "sentinelops.baselines.ablations:LocalForecastAgent",
     }
 )
 """Agents available by name, as ``"module:Class"``; each class takes no arguments."""
@@ -90,6 +92,32 @@ class RunResult:
     event_digest: str
 
 
+def agent_class(name: str) -> type:
+    """The class of the agent called ``name``, imported on first use.
+
+    Args:
+        name: A key of :data:`AGENTS`.
+
+    Raises:
+        ValueError: If the name is unknown or the agent is not part of this
+            installation yet.
+    """
+    if name not in AGENTS:
+        raise ValueError(f"unknown agent {name!r}; valid agents: {', '.join(AGENTS)}")
+    module_name, _, class_name = AGENTS[name].partition(":")
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        missing = error.name or ""
+        if module_name != missing and not module_name.startswith(missing + "."):
+            raise  # the agent module exists but one of its own imports is missing
+        raise ValueError(f"agent {name!r} is not available ({module_name} not found)") from error
+    found = getattr(module, class_name, None)
+    if not isinstance(found, type):
+        raise ValueError(f"agent {name!r} is not available ({module_name} has no {class_name})")
+    return found
+
+
 def make_agent(name: str) -> Agent:
     """Create a fresh agent by name.
 
@@ -104,21 +132,9 @@ def make_agent(name: str) -> Agent:
             installation yet, it cannot be created without arguments, or it
             does not implement :class:`Agent`.
     """
-    if name not in AGENTS:
-        raise ValueError(f"unknown agent {name!r}; valid agents: {', '.join(AGENTS)}")
-    module_name, _, class_name = AGENTS[name].partition(":")
+    cls = agent_class(name)
     try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as error:
-        missing = error.name or ""
-        if module_name != missing and not module_name.startswith(missing + "."):
-            raise  # the agent module exists but one of its own imports is missing
-        raise ValueError(f"agent {name!r} is not available ({module_name} not found)") from error
-    agent_class = getattr(module, class_name, None)
-    if agent_class is None:
-        raise ValueError(f"agent {name!r} is not available ({module_name} has no {class_name})")
-    try:
-        agent = agent_class()
+        agent = cls()
     except TypeError as error:
         raise ValueError(f"agent {name!r} cannot be created without arguments: {error}") from error
     if not isinstance(agent, Agent):

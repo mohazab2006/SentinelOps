@@ -70,3 +70,37 @@ def test_read_only_mappings_survive_pickling() -> None:
     assert isinstance(copy.servers, MappingProxyType)
     result = run_episode(generate("crash", 0, topology, HORIZON), make_agent("noop"), topology)
     assert pickle.loads(pickle.dumps(result)) == result
+
+
+@pytest.mark.parametrize(
+    ("agent", "needs"),
+    [
+        ("noop", False),
+        ("rules", False),
+        ("sentinel", True),
+        ("fixed_probes", True),
+        ("local_forecast", True),
+    ],
+)
+def test_sentinelops_and_its_ablations_get_the_shared_models(agent: str, needs: bool) -> None:
+    assert runner.uses_models(agent) is needs
+
+
+def test_an_ablation_runs_with_the_models_sent_to_the_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = object()
+    built: list[object] = []
+
+    class Recorder:
+        def __init__(self, models: object) -> None:
+            built.append(models)
+
+    monkeypatch.setattr(runner, "_worker_models", sent)
+    monkeypatch.setattr(runner, "agent_class", lambda name: Recorder)
+    monkeypatch.setattr(runner, "uses_models", lambda name: True)
+    monkeypatch.setattr(runner, "simulate", lambda *args, **kwargs: None)
+    monkeypatch.setattr(runner, "summarize", lambda scenario, name, env: name)
+    job = Job(generate("crash", 0, default_topology(), HORIZON), "fixed_probes")
+    assert runner.run_job(job) == "fixed_probes"  # type: ignore[comparison-overlap]
+    assert built == [sent]

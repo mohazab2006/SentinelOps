@@ -92,6 +92,14 @@ scenarios, in parallel, and compare them run by run:
 uv run sentinelops compare --candidate sentinel --baseline rules
 ```
 
+The same command measures what a part of SentinelOps is worth by comparing it
+with an ablation: `fixed_probes` (probes in a fixed order) or `local_forecast`
+(actions ranked by their effect on the incident's own site only):
+
+```bash
+uv run sentinelops compare --candidate sentinel --baseline fixed_probes
+```
+
 For every metric (failed-query share, failed queries, actions issued, failed
 actions, approvals) it prints each agent's mean, the mean paired difference and
 its 95% bootstrap confidence interval, per family and overall. `--seeds`,

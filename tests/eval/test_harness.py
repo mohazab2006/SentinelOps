@@ -66,7 +66,7 @@ def restart_lon1_at(tick: int) -> ScriptedAgent:
 
 
 def test_registry_names_the_baselines_and_sentinelops() -> None:
-    assert set(AGENTS) == {"noop", "rules", "sentinel"}
+    assert set(AGENTS) == {"noop", "rules", "sentinel", "fixed_probes", "local_forecast"}
 
 
 def test_make_agent_returns_a_fresh_instance_each_time() -> None:

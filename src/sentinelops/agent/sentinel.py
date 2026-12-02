@@ -42,7 +42,7 @@ from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
 from sentinelops.diagnose.bn import DiagnosisNetwork, IntArray, fit_network
 from sentinelops.diagnose.inference import Belief, posterior
-from sentinelops.diagnose.probing import DEFAULT_CONFIDENCE, next_probe
+from sentinelops.diagnose.probing import DEFAULT_CONFIDENCE, ProbeChoice, next_probe
 from sentinelops.eval.dataset import HEALTHY, build_dataset
 from sentinelops.eval.splits import Split, split_of
 from sentinelops.plan.forecast import (
@@ -543,23 +543,11 @@ class SentinelAgent:
             return
         assert self._topology is not None
         belief = self._belief(record)
-        choice = next_probe(
-            self._network,
-            belief,
-            self._topology,
-            probes_used=len(record.probes),
-            confidence=self._confidence(belief),
-        )
+        choice = self._next_probe(belief, len(record.probes))
         if choice.probe is None and not record.probes and belief.best()[0].kind == HEALTHY:
             # "No fault found" must rest on a test: probe for the likeliest faults first.
             faults = self._belief(record, faults_only=True)
-            choice = next_probe(
-                self._network,
-                faults,
-                self._topology,
-                probes_used=0,
-                confidence=self._confidence(faults),
-            )
+            choice = self._next_probe(faults, 0)
         if choice.probe is not None:
             self._probing[choice.probe] = record
             requests.append(choice.probe)
@@ -582,6 +570,21 @@ class SentinelAgent:
         if previous is not None and same_cause:  # the same fault again: its fix did not hold
             record.tried |= previous.fixes
             record.note(tick, "same fault soon after a fix; not repeating that fix")
+
+    def _next_probe(self, belief: Belief, probes_used: int) -> ProbeChoice:
+        """Choose the next probe for ``belief``, or why probing stops.
+
+        The most information per second of waiting, until the agent is sure
+        enough to act (:meth:`_confidence`) or the probe budget is spent.
+        """
+        assert self._topology is not None
+        return next_probe(
+            self._network,
+            belief,
+            self._topology,
+            probes_used=probes_used,
+            confidence=self._confidence(belief),
+        )
 
     def _confidence(self, belief: Belief) -> float:
         """How sure the agent must be of ``belief``'s likeliest hypothesis to act on it."""
