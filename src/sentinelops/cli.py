@@ -8,9 +8,11 @@ Subcommands:
   paired differences with bootstrap confidence intervals.
 * ``report-detection`` — measure the detector and the diagnosis network on
   labelled tune-split runs.
+* ``experiment`` — run the report's experiments, save their runs, and draw
+  every figure and table from them.
 * ``serve`` — start the operations console API (and the built web console).
 
-More subcommands (experiments, replay) are added as they are built.
+More subcommands (replay) are added as they are built.
 """
 
 from __future__ import annotations
@@ -25,6 +27,14 @@ from sentinelops import __version__
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.diagnose import fit_network
 from sentinelops.eval.dataset import Dataset, build_dataset
+from sentinelops.eval.experiments import (
+    EXPERIMENTS,
+    ExperimentRun,
+    load_runs,
+    run_experiments,
+    save_runs,
+)
+from sentinelops.eval.figures import FIGURES
 from sentinelops.eval.harness import AGENTS, RunResult, make_agent, simulate, summarize
 from sentinelops.eval.report import (
     detection_report,
@@ -111,7 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="compare two agents on the same scenarios, with confidence intervals",
         description=(
             "Run a candidate and a baseline agent on the same scenarios, in parallel, "
-            "and report the paired difference of every metric with a 95%% bootstrap "
+            "and report the paired difference of every metric with a 95% bootstrap "
             "confidence interval, per family and over all of them."
         ),
     )
@@ -186,6 +196,60 @@ def build_parser() -> argparse.ArgumentParser:
         help="scenario families to include (default: all)",
     )
     report.set_defaults(subparser=report)
+
+    experiment = commands.add_parser(
+        "experiment",
+        help="run the report's experiments and draw their figures and tables",
+        description=(
+            "Run the chosen experiments on every scenario family, save their runs as JSON "
+            "in OUT/runs, and draw each one's figure (OUT/figures, PNG and PDF) and table "
+            "(OUT/tables). Runs shared by two experiments are done once. With --replot, "
+            "draw from the saved runs without running anything."
+        ),
+    )
+    experiment.add_argument(
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help=f"experiments to run: {', '.join(EXPERIMENTS)}",
+    )
+    experiment.add_argument("--all", action="store_true", help="run every experiment")
+    experiment.add_argument(
+        "--split",
+        type=Split,
+        choices=(Split.TUNE, Split.TEST),
+        default=Split.TUNE,
+        help="split to run (default: tune); test also needs --final",
+    )
+    experiment.add_argument(
+        "--seeds",
+        type=parse_seeds,
+        metavar="LIST",
+        help="seeds per family, within the split (default: the whole split)",
+    )
+    experiment.add_argument(
+        "--families",
+        nargs="+",
+        choices=FAMILIES,
+        default=list(FAMILIES),
+        metavar="FAMILY",
+        help="scenario families to include (default: all)",
+    )
+    experiment.add_argument(
+        "--workers", type=int, metavar="N", help="processes (default: one per CPU core)"
+    )
+    experiment.add_argument(
+        "--out", type=Path, metavar="DIR", help="output folder (default: results/SPLIT)"
+    )
+    experiment.add_argument(
+        "--replot", action="store_true", help="draw from the runs saved in OUT/runs"
+    )
+    experiment.add_argument(
+        "--final",
+        action="store_true",
+        help="allow the held-out test split (for the final results only)",
+    )
+    experiment.set_defaults(subparser=experiment)
 
     serve = commands.add_parser(
         "serve",
@@ -352,6 +416,54 @@ def _compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _experiment(args: argparse.Namespace) -> int:
+    """Execute the ``experiment`` subcommand."""
+    parser: argparse.ArgumentParser = args.subparser
+    if args.all == bool(args.names):
+        parser.error("name the experiments to run, or pass --all (not both)")
+    unknown = [name for name in args.names if name not in EXPERIMENTS]
+    if unknown:
+        parser.error(f"unknown experiments {unknown}; valid: {', '.join(EXPERIMENTS)}")
+    names = list(EXPERIMENTS) if args.all else list(dict.fromkeys(args.names))
+    if args.split is Split.TEST and not args.final:
+        parser.error("the test split is held out; pass --final to use it for the final results")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+    seeds = args.seeds if args.seeds is not None else list(SPLIT_SEEDS[args.split])
+    if (problem := _seeds_in(args.split, seeds)) is not None:
+        parser.error(problem)
+    out: Path = args.out if args.out is not None else Path("results") / args.split
+    if args.replot:
+        runs = {}
+        for name in names:
+            path = out / "runs" / f"{name}.json"
+            if not path.is_file():
+                parser.error(f"no saved runs at {path}; run the experiment first")
+            runs[name] = load_runs(path)[1]
+    else:
+
+        def progress(name: str, done: int, total: int) -> None:
+            end = "" if done < total else "\n"
+            print(f"\r{name}: {done}/{total} runs", end=end, file=sys.stderr, flush=True)
+
+        def save(name: str, done: list[ExperimentRun]) -> None:
+            save_runs(out / "runs" / f"{name}.json", name, done)
+
+        families = " ".join(args.families)
+        print(
+            f"{args.split} split, {len(seeds)} seeds per family | families: {families}",
+            file=sys.stderr,
+            flush=True,
+        )
+        runs = run_experiments(
+            names, args.families, seeds, workers=args.workers, progress=progress, done=save
+        )
+    for name in names:
+        for path in FIGURES[name](runs[name], out):
+            print(path.as_posix())
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     """Execute the ``serve`` subcommand."""
     import uvicorn
@@ -386,6 +498,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _compare(args)
     if args.command == "report-detection":
         return _report_detection(args)
+    if args.command == "experiment":
+        return _experiment(args)
     if args.command == "serve":
         return _serve(args)
     parser.print_help()

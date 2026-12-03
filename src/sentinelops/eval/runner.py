@@ -90,16 +90,20 @@ def uses_models(agent: str) -> bool:
     return issubclass(agent_class(agent), SentinelAgent)
 
 
-def run_job(job: Job) -> RunResult:
-    """Run one job with a fresh agent and score it.
+def new_agent(name: str) -> Agent:
+    """A fresh agent called ``name``.
 
-    SentinelOps and its ablations use the models sent by the parent if there are any.
+    SentinelOps and its ablations get the models sent by the parent if there are any.
     """
-    if _worker_models is not None and uses_models(job.agent):
-        agent: Agent = agent_class(job.agent)(_worker_models)
-    else:
-        agent = make_agent(job.agent)
-    env = simulate(job.scenario, agent, default_topology(), config=job.config)
+    if _worker_models is not None and uses_models(name):
+        agent: Agent = agent_class(name)(_worker_models)
+        return agent
+    return make_agent(name)
+
+
+def run_job(job: Job) -> RunResult:
+    """Run one job with a fresh agent (:func:`new_agent`) and score it."""
+    env = simulate(job.scenario, new_agent(job.agent), default_topology(), config=job.config)
     return summarize(job.scenario, job.agent, env)
 
 
@@ -157,25 +161,45 @@ def run_parallel(
     return slots  # type: ignore[return-value]  # every slot is filled
 
 
-def run_jobs(
-    jobs: Sequence[Job],
+def run_with_models(
+    fn: Callable[[J], R],
+    jobs: Sequence[J],
+    agents: Iterable[str],
     *,
     workers: int | None = None,
     progress: Callable[[int, int], None] | None = None,
-) -> list[RunResult]:
-    """Run episodes in parallel; results are in job order.
+) -> list[R]:
+    """:func:`run_parallel` for jobs that create agents with :func:`new_agent`.
 
-    If any job runs SentinelOps or an ablation of it, the default models are
-    fitted here first (or reused if this process already has them) and shared
-    with the workers.
+    If any of ``agents`` is SentinelOps or an ablation of it, the default
+    models are fitted here first (or reused if this process already has them)
+    and sent to every worker.
+
+    Args:
+        fn: A module-level function that runs one job.
+        jobs: Picklable jobs.
+        agents: Names of the agents the jobs run.
+        workers: As for :func:`run_parallel`.
+        progress: As for :func:`run_parallel`.
     """
-    needs_models = any(uses_models(job.agent) for job in jobs)
+    needs_models = any(uses_models(agent) for agent in agents)
     models = default_models() if needs_models else None
     return run_parallel(
-        run_job,
+        fn,
         jobs,
         workers=workers,
         initializer=_install_models,
         initargs=(models,),
         progress=progress,
     )
+
+
+def run_jobs(
+    jobs: Sequence[Job],
+    *,
+    workers: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> list[RunResult]:
+    """Run episodes in parallel; results are in job order (see :func:`run_with_models`)."""
+    agents = {job.agent for job in jobs}
+    return run_with_models(run_job, jobs, agents, workers=workers, progress=progress)

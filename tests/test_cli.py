@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 import pytest
 
 from sentinelops import cli
 from sentinelops.eval import harness
+from sentinelops.eval.experiments import EXPERIMENTS, ExperimentRun, episodes
 
 SHORT = ["--horizon", "1601"]  # the shortest horizon every scenario family accepts
 
@@ -190,3 +192,87 @@ def test_compare_refuses_bad_arguments(
         cli.main(["compare", *args])
     assert exit_info.value.code == 2
     assert problem in capsys.readouterr().err
+
+
+def _fake_experiment_runs(name: str) -> list[ExperimentRun]:
+    runs = []
+    for e in episodes(EXPERIMENTS[name], ["crash"], [100, 101]):
+        share = 0.01 if e.agent == "sentinel" else 0.02
+        result = harness.RunResult(
+            e.family, e.seed, e.agent, 1800, 100.0, 100.0 * share, share,
+            MappingProxyType({}), 1, 1, 0, 0, 0, 0, "",
+        )  # fmt: skip
+        runs.append(ExperimentRun(e.condition, result))
+    return runs
+
+
+def test_experiment_saves_runs_then_draws_from_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake_run(names: list[str], families: list[str], seeds: list[int], **kwargs: Any) -> Any:
+        assert (families, seeds) == (["crash"], [100, 101])
+        out = {name: _fake_experiment_runs(name) for name in names}
+        for name in names:
+            kwargs["progress"](name, 1, 1)
+            kwargs["done"](name, out[name])
+        return out
+
+    monkeypatch.setattr(cli, "run_experiments", fake_run)
+    argv = ["experiment", "headline", "presets", "--families", "crash", "--seeds", "100-101"]
+    assert cli.main([*argv, "--out", str(tmp_path)]) == 0
+    captured = capsys.readouterr()
+    assert "headline: 1/1 runs" in captured.err
+    printed = captured.out.split()
+    assert printed[0] == (tmp_path / "figures" / "headline.png").as_posix()
+    assert len(printed) == 6
+    assert all(Path(p).is_file() for p in printed)
+    assert {p.name for p in (tmp_path / "runs").iterdir()} == {"headline.json", "presets.json"}
+
+    for p in printed:
+        Path(p).unlink()
+    monkeypatch.setattr(cli, "run_experiments", None)  # --replot must not run anything
+    assert cli.main(["experiment", "headline", "--replot", "--out", str(tmp_path)]) == 0
+    assert (tmp_path / "figures" / "headline.pdf").is_file()
+
+
+def test_experiment_all_runs_every_experiment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[list[str]] = []
+
+    def fake_run(names: list[str], families: list[str], seeds: list[int], **kwargs: Any) -> Any:
+        asked.append(names)
+        assert seeds == list(range(100, 140))  # the whole tune split
+        return {name: _fake_experiment_runs(name) for name in names}
+
+    monkeypatch.setattr(cli, "run_experiments", fake_run)
+    assert cli.main(["experiment", "--all", "--out", str(tmp_path)]) == 0
+    assert asked == [list(EXPERIMENTS)]
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        ([], "name the experiments to run, or pass --all"),
+        (["headline", "--all"], "not both"),
+        (["nope"], "unknown experiments ['nope']"),
+        (["--all", "--split", "test"], "pass --final"),
+        (["--all", "--seeds", "0-2"], "not in the tune split"),
+        (["--all", "--workers", "0"], "--workers must be at least 1"),
+        (["headline", "--replot", "--out", "nowhere"], "no saved runs at nowhere"),
+    ],
+)
+def test_experiment_refuses_bad_arguments(
+    args: list[str], problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["experiment", *args])
+    assert exit_info.value.code == 2
+    assert problem in capsys.readouterr().err
+
+
+def test_compare_help_shows_a_plain_percent_sign(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["compare", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())  # undo argparse's line wrapping
+    assert "95% bootstrap confidence interval" in help_text

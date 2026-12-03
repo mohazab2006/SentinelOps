@@ -156,7 +156,7 @@ All code lives in the `sentinelops` package under `src/`.
 | `agent` (handoff) | Engineer handoff reports | Yassin |
 | `baselines` | Threshold-rule baseline agent | Yassin |
 | `baselines` (ablations) | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
-| `eval` | Experiment runner and statistics | Mohamed |
+| `eval` | Experiment runner, statistics and report figures | Mohamed |
 | `api` | API for the operations console | Mohamed |
 | `web` | Operations console with a live globe of site health | Mohamed |
 
@@ -478,3 +478,13 @@ then each server's) instead of the most informative one first, with the same
 budget and stopping rule. `local_forecast` ranks actions by the failed queries
 they save at the incident's own site only, ignoring the queries a withdrawal
 pushes onto the neighbouring sites.
+
+`sentinelops experiment --all` runs the report's four experiments on every
+family and draws every figure and table from them: SentinelOps against the
+rules (`headline`), the same under noisy readings, missing readings and both
+plus an overlapping fault (`stress`), SentinelOps against its ablations
+(`ablations`), and both agents under each autonomy preset with an operator who
+answers after two minutes (`presets`). An episode shared by two experiments is
+run once. The runs are saved as JSON in `results/SPLIT/runs`, so `--replot`
+redraws the figures (PNG and PDF) and the text tables, which list every number
+a figure shows, without running anything again.

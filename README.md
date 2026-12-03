@@ -106,6 +106,21 @@ its 95% bootstrap confidence interval, per family and overall. `--seeds`,
 `--families` and `--workers` narrow the run; the held-out test split needs
 `--split test --final`.
 
+### Report experiments and figures
+
+Run every experiment behind the report and draw its figures and tables:
+
+```bash
+uv run sentinelops experiment --all
+```
+
+This writes the runs (`results/tune/runs/*.json`), one figure per experiment
+as PNG and PDF (`results/tune/figures/`) and a text table of every number the
+figures show (`results/tune/tables/`). Name experiments instead of `--all` to
+run only some (`headline`, `stress`, `ablations`, `presets`), and add
+`--replot` to redraw from the saved runs without running anything. The whole
+tune split takes a few hours on a 12-core machine; `--seeds 100-119` halves it.
+
 ### Operations console
 
 The console streams a live run to a globe: each site turns amber when the
