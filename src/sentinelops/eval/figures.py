@@ -238,21 +238,33 @@ def draw_stress(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
 
 
 def draw_ablations(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
-    """Each ablation minus full SentinelOps, per family and overall."""
+    """Each ablation minus full SentinelOps, per family and overall.
+
+    One panel per ablation, each with its own scale: one ablation can cost tens
+    of points and another a fraction of one, and a shared axis would flatten
+    the smaller one onto 0.
+    """
     full, *ablated = EXPERIMENTS["ablations"].agents
     done = results(runs, "none")
     by_agent = {agent: compare(done, agent, full) for agent in ablated}
     with mpl.rc_context(_STYLE):
-        fig = Figure(figsize=(6.0, 4.2), layout="constrained")
-        ax = fig.subplots()
-        _interval_plot(
-            ax,
-            {agent: list(d.items()) for agent, d in by_agent.items()},
-            xlabel=_XLABEL,
-            better="← ablation fails fewer",
-            worse="full SentinelOps fails fewer →",
+        fig = Figure(figsize=(3.6 * len(ablated) + 1.0, 4.2), layout="constrained")
+        axes = fig.subplots(1, len(ablated), sharey=True, squeeze=False)[0]
+        for ax, (agent, d) in zip(axes, by_agent.items(), strict=True):
+            _interval_plot(
+                ax,
+                {agent: list(d.items())},
+                xlabel="difference (percentage points)",
+                better="← ablation fewer",
+                worse="SentinelOps fewer →",
+            )
+            ax.set_title(LABELS[agent], loc="left", pad=18)
+        fig.suptitle(
+            "Ablations minus full SentinelOps: share of legitimate queries failed, by family",
+            x=0.02,
+            ha="left",
+            fontsize=10,
         )
-        ax.set_title("Ablations minus full SentinelOps, by scenario family", loc="left", pad=18)
         _significance_legend(fig, ablated)
         paths = _save(fig, out, "ablations")
     text = "\n\n".join(
