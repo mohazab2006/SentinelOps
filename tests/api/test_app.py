@@ -84,6 +84,8 @@ def test_topology_has_every_site_with_coordinates(client: TestClient) -> None:
     assert lon["lat"] == pytest.approx(51.5074)
     assert lon["servers"] == ["lon-1", "lon-2"]
     assert len(body["regions"]) == len(TOPO.regions)
+    region = body["regions"][0]
+    assert region["preferences"] == list(TOPO.preferences[region["id"]])
 
 
 def test_options(client: TestClient) -> None:
@@ -408,6 +410,17 @@ def test_an_injected_fault_starts_next_tick_and_is_shown_to_the_operator() -> No
     for _ in range(5):
         frame = run.step()
     assert frame.sites["par"].qps == pytest.approx(0, abs=1)
+
+
+def test_frames_list_the_faults_in_effect_scheduled_or_injected() -> None:
+    scheduled = Fault(FaultKind.FLOOD, "eu-west", 2, 3, 0.8)
+    run = LiveRun(Scenario("calm", 0, SHORT, (scheduled,)), "noop", TOPO, _detector())
+    frames = [run.step() for _ in range(6)]
+    assert [len(f.active) for f in frames] == [0, 0, 1, 1, 1, 0]
+    assert frames[2].active[0].model_dump() == {"kind": "flood", "target": "eu-west", "onset": 2}
+    run.apply(Inject(kind="crash", target="par-1"))
+    frame = run.step()
+    assert [(a.kind, a.target, a.onset) for a in frame.active] == [("crash", "par-1", 6)]
 
 
 def test_chaos_faults_use_fixed_settings() -> None:

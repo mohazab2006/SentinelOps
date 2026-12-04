@@ -15,6 +15,8 @@ export interface RegionInfo {
   name: string;
   lat: number;
   lon: number;
+  /** The region's anycast site order, most preferred first. */
+  preferences: string[];
 }
 
 export interface TopologyInfo {
@@ -124,6 +126,8 @@ export interface TickFrame {
   approvals: ApprovalView[];
   holds: HoldView[];
   chaos: ChaosView[];
+  /** Ground truth for the display: the faults in effect this tick. The agent never sees it. */
+  active: ChaosView[];
 }
 
 export interface Notice {

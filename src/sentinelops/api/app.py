@@ -253,7 +253,17 @@ class LiveRun:
             approvals=self._approvals(),
             holds=list(self.holds.values()),
             chaos=list(self.chaos),
+            active=self._active(obs.tick),
         )
+
+    def _active(self, tick: int) -> list[ChaosView]:
+        """The faults in effect at ``tick``: ground truth for the globe, never for the agent."""
+        cleared = self.env.truth.cleared
+        return [
+            ChaosView(kind=fault.kind, target=fault.target, onset=fault.onset)
+            for index, fault in enumerate(self.env.faults)
+            if index not in cleared and fault.active_at(tick)
+        ]
 
     def hold(self, site: str, reason: str) -> None:
         """Put ``site`` on maintenance hold from the next tick: nothing may act on it.
@@ -459,7 +469,7 @@ def create_app(
         threshold: Alert threshold for detector scores.
         static_dir: A built web console to serve at ``/``, if any.
         models: The SentinelOps agent's models. ``None`` fits the defaults
-            (about 90 s) in the background: when the server starts if
+            (a few minutes) in the background: when the server starts if
             ``fit_models_at_startup``, otherwise for the first SentinelOps run.
         fit_models_at_startup: Start fitting the default models as soon as
             the server starts (``sentinelops serve`` does, so the first run
@@ -505,7 +515,13 @@ def create_app(
                 for s in sorted(topo.sites.values(), key=lambda s: s.id)
             ],
             regions=[
-                RegionInfo(id=r.id, name=r.name, lat=r.lat, lon=r.lon)
+                RegionInfo(
+                    id=r.id,
+                    name=r.name,
+                    lat=r.lat,
+                    lon=r.lon,
+                    preferences=list(topo.preferences[r.id]),
+                )
                 for r in sorted(topo.regions.values(), key=lambda r: r.id)
             ],
         )
@@ -584,7 +600,7 @@ def create_app(
             if agent == "sentinel" and fitted is None:
                 future = start_fit()
                 if not future.done():
-                    note = "Fitting the agent's models (about 90 s, once per server start)"
+                    note = "Fitting the agent's models (a few minutes, once per server start)"
                     await websocket.send_text(Preparing(message=note).model_dump_json())
                 fitted = await asyncio.shield(future)  # a console leaving doesn't stop the fit
             run = LiveRun(

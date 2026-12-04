@@ -9,20 +9,106 @@ import type { FeatureCollection } from "geojson";
 import type { SiteInfo, Status } from "../api";
 import { useConsole } from "../store";
 import { IDLE_COLOR, STATUS_COLOR } from "../status";
+import { hops, THREAT_LABEL, threatKey, threats, type Hop, type Threat } from "../threats";
 
 const world = countries110m as unknown as Topology;
-const LAND = (feature(world, world.objects.countries) as FeatureCollection).features;
+// The hex layer can't fill North Korea's outline at this resolution (its h3 library
+// throws "code: 1" and the error escapes into the render loop), so it is left out.
+const UNFILLABLE = new Set(["408"]);
+const LAND = (feature(world, world.objects.countries) as FeatureCollection).features.filter(
+  (country) => !UNFILLABLE.has(String(country.id)),
+);
 
 interface SitePoint extends SiteInfo {
   status: Status | null;
 }
 
-const color = (p: SitePoint) => (p.status ? STATUS_COLOR[p.status] : IDLE_COLOR);
+/**
+ * A line of queries: normal traffic, traffic arriving at a withdrawn site ("blocked"),
+ * traffic rerouted on from it to the next site, a legitimate surge, or attack traffic.
+ */
+interface Arc {
+  kind: Hop["kind"] | "surge" | "attack";
+  startLat: number;
+  startLng: number;
+  endLat: number;
+  endLng: number;
+}
+
+/** Something on the map that needs a name tag: a site, or a region sending a flood. */
+interface Tag {
+  id: string;
+  lat: number;
+  lon: number;
+  name: string;
+  /** What is happening there, in capitals, or "" for a plain name. */
+  note: string;
+  colour: string;
+  /**
+   * Where the tag sits: above the point (default), below it (a flood's source region),
+   * or to its right (a site taking rerouted traffic), so neighbours' tags don't cover each other.
+   */
+  place?: "below" | "right";
+}
+
+/** A ring pulsing out from a point: red where something is hit, faint at an attack's source. */
+interface Ring {
+  lat: number;
+  lon: number;
+  colour: string;
+  /** A site's own slow, faint pulse in its status colour, so every site is easy to spot. */
+  beacon?: boolean;
+}
+
+const ATTACK = "#fb7185"; // rose-400, the alert colour
+const SURGE = "#fbbf24"; // amber-400, the watch colour
+const REROUTE = "#38bdf8"; // sky-400: traffic moved to another site
+const CALM_AIR = "#38bdf8"; // sky atmosphere: warming up, or something is being watched
+const HEALTHY_AIR = "#34d399"; // emerald, the healthy colour: every site fine, no fault
+const ATTACK_AIR = "#f43f5e";
 
 // Layer accessors live outside the component: globe.gl rebuilds a layer whenever an
 // accessor is a new function, and rebuilding the land hexes every tick is expensive.
-const landColor = () => "rgba(161, 161, 170, 0.22)";
-const ringColor = () => (t: number) => `rgba(251, 113, 133, ${1 - t})`;
+const landColor = () => "rgba(125, 211, 252, 0.13)";
+const color = (p: SitePoint) => (p.status ? STATUS_COLOR[p.status] : IDLE_COLOR);
+const ARC_STYLE = {
+  traffic: { colour: ["rgba(56,189,248,0.08)", "rgba(56,189,248,0.6)"], dash: 0.08, gap: 0.1, time: 4000, stroke: 0.22 },
+  blocked: { colour: ["rgba(161,161,170,0.1)", "rgba(161,161,170,0.7)"], dash: 0.05, gap: 0.05, time: 3000, stroke: 0.2 },
+  reroute: { colour: ["rgba(161,161,170,0.6)", "rgba(56,189,248,1)"], dash: 0.22, gap: 0.08, time: 1200, stroke: 0.6 },
+  surge: { colour: ["rgba(251,191,36,0.05)", "rgba(251,191,36,0.9)"], dash: 0.25, gap: 0.1, time: 1600, stroke: 0.35 },
+  attack: { colour: ["rgba(251,113,133,0.05)", "rgba(251,113,133,1)"], dash: 0.3, gap: 0.08, time: 900, stroke: 0.5 },
+} as const;
+const arcColour = (a: object) => ARC_STYLE[(a as Arc).kind].colour as unknown as string[];
+const arcDash = (a: object) => ARC_STYLE[(a as Arc).kind].dash;
+const arcGap = (a: object) => ARC_STYLE[(a as Arc).kind].gap;
+const arcTime = (a: object) => ARC_STYLE[(a as Arc).kind].time;
+const arcStroke = (a: object) => ARC_STYLE[(a as Arc).kind].stroke;
+// Failover legs are often between neighbours (London to Paris): lift them into a visible
+// bounce instead of the flat arc their short distance would get. null: scale by distance.
+const arcLift = (a: object) => {
+  const kind = (a as Arc).kind;
+  return kind === "reroute" ? 0.22 : kind === "blocked" ? 0.12 : null;
+};
+const ringColour = (r: object) => {
+  const { colour, beacon } = r as Ring;
+  const peak = beacon ? 0.55 : 1;
+  return (t: number) =>
+    `${colour}${Math.round((1 - t) * peak * 255).toString(16).padStart(2, "0")}`;
+};
+// Alarm rings spread wide and fast; beacons stay close and slow.
+const ringRadius = (r: object) => ((r as Ring).beacon ? 2.6 : 6);
+const ringSpeed = (r: object) => ((r as Ring).beacon ? 1.2 : 3);
+const ringPeriod = (r: object) => ((r as Ring).beacon ? 2200 : 700);
+
+// Botnet-like spread of sources around a flooding region, in degrees: fixed, so arcs don't jump.
+const SWARM = [
+  [0, 0],
+  [4, -6],
+  [-5, 5],
+  [7, 4],
+  [-3, -9],
+  [2, 10],
+];
 
 function useSize(ref: React.RefObject<HTMLDivElement | null>): { width: number; height: number } {
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -41,33 +127,161 @@ function useSize(ref: React.RefObject<HTMLDivElement | null>): { width: number; 
   return size;
 }
 
-/** A site's name tag, made once per site and recoloured as its status changes. */
-function tagFor(cache: Map<string, HTMLDivElement>, point: SitePoint): HTMLDivElement {
-  let element = cache.get(point.id);
+/** A tag's element, made once per id and updated as its note or colour changes. */
+function tagFor(cache: Map<string, HTMLDivElement>, tag: Tag): HTMLDivElement {
+  let element = cache.get(tag.id);
   if (!element) {
     element = document.createElement("div");
-    element.textContent = point.name;
     element.style.cssText =
-      "transform: translate(-50%, -140%); padding: 2px 8px; border-radius: 999px; " +
+      "padding: 2px 8px; border-radius: 4px; white-space: nowrap; " +
       "font: 500 11px 'Geist Variable', sans-serif; color: #fafafa; pointer-events: none; " +
-      "background: rgba(9, 9, 11, 0.82); border: 1px solid;";
-    cache.set(point.id, element);
+      "background: rgba(9, 9, 11, 0.85); border: 1px solid; backdrop-filter: blur(4px);";
+    cache.set(tag.id, element);
   }
-  element.style.borderColor = color(point);
+  element.replaceChildren(document.createTextNode(tag.name));
+  if (tag.note) {
+    const note = document.createElement("span");
+    note.textContent = tag.note;
+    note.style.cssText = `margin-left: 6px; font: 600 10px 'Geist Mono Variable', monospace; letter-spacing: 0.06em; color: ${tag.colour};`;
+    element.append(note);
+  }
+  element.style.transform =
+    tag.place === "below"
+      ? "translate(-50%, 60%)"
+      : tag.place === "right"
+        ? "translate(14px, -50%)"
+        : "translate(-50%, -150%)";
+  element.style.borderColor = tag.colour;
+  element.style.boxShadow = tag.note ? `0 0 16px ${tag.colour}55` : "none";
   return element;
 }
 
-/** The network on a globe: one point per site, coloured by its live status. */
+const DEG = Math.PI / 180;
+
+/**
+ * A camera view framing every spot: aimed at their centre (averaged on the sphere, so
+ * the date line is no problem) and as far out as their spread needs; close for one site.
+ */
+function framing(spots: { lat: number; lon: number }[]) {
+  const v = spots.reduce(
+    ([x, y, z], p) => [
+      x + Math.cos(p.lat * DEG) * Math.cos(p.lon * DEG),
+      y + Math.cos(p.lat * DEG) * Math.sin(p.lon * DEG),
+      z + Math.sin(p.lat * DEG),
+    ],
+    [0, 0, 0],
+  );
+  const lat = Math.atan2(v[2], Math.hypot(v[0], v[1])) / DEG;
+  const lng = Math.atan2(v[1], v[0]) / DEG;
+  const spread = Math.max(...spots.map((p) => angleDeg(p, { lat, lon: lng })));
+  const altitude = Math.min(2.3, 0.95 + spread / 30);
+  // Aim a little south so the overlays at the top don't cover what was hit.
+  return { lat: lat - 3 * altitude, lng, altitude };
+}
+
+const angleDeg = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) =>
+  Math.acos(
+    Math.min(
+      1,
+      Math.sin(a.lat * DEG) * Math.sin(b.lat * DEG) +
+        Math.cos(a.lat * DEG) * Math.cos(b.lat * DEG) * Math.cos((a.lon - b.lon) * DEG),
+    ),
+  ) / DEG;
+
+/** Arcs, tags and rings for the threats in effect, plus every region's routed traffic. */
+function layers(points: SitePoint[], list: Threat[], routes: Hop[]) {
+  const arcs: Arc[] = routes.map(({ kind, from, to }) => ({
+    kind,
+    startLat: from.lat,
+    startLng: from.lon,
+    endLat: to.lat,
+    endLng: to.lon,
+  }));
+  const rings: Ring[] = [];
+  const notes = new Map<string, { note: string; colour: string; place?: Tag["place"] }>();
+  // Failover: the site traffic bounces off, and the sites that take it instead.
+  for (const hop of routes) {
+    if (hop.kind === "blocked") notes.set(hop.to.id, { note: "WITHDRAWN", colour: REROUTE });
+    if (hop.kind === "reroute" && !notes.has(hop.to.id)) {
+      notes.set(hop.to.id, { note: "REROUTED HERE", colour: REROUTE, place: "right" });
+    }
+  }
+  const regionTags: Tag[] = [];
+  for (const threat of list) {
+    const colour = threat.kind === "benign_surge" ? SURGE : ATTACK;
+    const label = (THREAT_LABEL[threat.kind] ?? threat.kind).toUpperCase();
+    for (const id of threat.sites) {
+      const site = points.find((p) => p.id === id);
+      if (!site) continue;
+      const withdrawn = notes.get(id)?.note === "WITHDRAWN";
+      if (!notes.has(id) || notes.get(id)?.colour === REROUTE) {
+        notes.set(id, { note: withdrawn ? `${label} · WITHDRAWN` : label, colour });
+      }
+      if (threat.kind !== "benign_surge") rings.push({ lat: site.lat, lon: site.lon, colour });
+      if (!threat.source) continue;
+      for (const [dLat, dLon] of threat.attack ? SWARM : SWARM.slice(0, 3)) {
+        arcs.push({
+          kind: threat.attack ? "attack" : "surge",
+          startLat: threat.source.lat + dLat,
+          startLng: threat.source.lon + dLon,
+          endLat: site.lat,
+          endLng: site.lon,
+        });
+      }
+    }
+    if (threat.source) {
+      rings.push({ lat: threat.source.lat, lon: threat.source.lon, colour });
+      regionTags.push({
+        id: `region:${threat.source.id}`,
+        lat: threat.source.lat,
+        lon: threat.source.lon,
+        name: `${threat.source.name} clients`,
+        note: threat.attack ? "ATTACK SOURCE" : "SURGE",
+        colour,
+        place: "below",
+      });
+    }
+  }
+  // A site alerting with no fault behind it (a false alarm) still pulses.
+  for (const p of points) {
+    if (p.status === "alert" && !notes.has(p.id)) rings.push({ lat: p.lat, lon: p.lon, colour: ATTACK });
+    if (!rings.some((r) => r.lat === p.lat && r.lon === p.lon)) {
+      rings.push({ lat: p.lat, lon: p.lon, colour: color(p), beacon: true });
+    }
+  }
+  const siteTags: Tag[] = points
+    .filter((p) => notes.has(p.id) || p.status === "alert" || p.status === "watch")
+    .map((p) => ({
+      id: p.id,
+      lat: p.lat,
+      lon: p.lon,
+      name: p.name,
+      note: notes.get(p.id)?.note ?? "",
+      colour: notes.get(p.id)?.colour ?? color(p),
+      place: notes.get(p.id)?.place,
+    }));
+  return { arcs, rings, tags: [...siteTags, ...regionTags] };
+}
+
+/**
+ * The network on a globe: sites coloured by live status, each client region's
+ * queries flowing along its anycast route (bouncing off a withdrawn site to the
+ * next one), and the faults in effect drawn as ground truth (attack traffic,
+ * surges, red rings where something broke). Glows green while all is well.
+ */
 export function Globe() {
   const container = useRef<HTMLDivElement>(null);
   const globe = useRef<GlobeMethods | undefined>(undefined);
+  const [ready, setReady] = useState(false);
   const { width, height } = useSize(container);
   const topology = useConsole((s) => s.topology);
   const sites = useConsole((s) => s.sites);
+  const active = useConsole((s) => s.active);
+  const live = useConsole((s) => s.phase === "live" || s.phase === "finished");
   const select = useConsole((s) => s.select);
 
   const material = useMemo(
-    () => new MeshPhongMaterial({ color: "#18181b", emissive: "#09090b", shininess: 4 }),
+    () => new MeshPhongMaterial({ color: "#0b1018", emissive: "#05070b", shininess: 6 }),
     [],
   );
   useEffect(() => () => material.dispose(), [material]);
@@ -77,18 +291,54 @@ export function Globe() {
       (topology?.sites ?? []).map((site) => ({ ...site, status: sites[site.id]?.status ?? null })),
     [topology, sites],
   );
-  const alerts = useMemo(() => points.filter((p) => p.status === "alert"), [points]);
-  // Only sites that need attention get a name tag: nearby sites would overlap otherwise.
-  // Rebuilt only when which sites are flagged (or their status) changes, not every tick.
-  const flaggedKey = points
-    .filter((p) => p.status === "alert" || p.status === "watch")
-    .map((p) => `${p.id}:${p.status}`)
-    .join(",");
-  const flagged = useMemo(() => {
-    const ids = new Set(flaggedKey.split(",").map((entry) => entry.split(":")[0]));
-    return points.filter((p) => ids.has(p.id));
-  }, [flaggedKey]); // not on `points`: it is a new array every tick
-  const tags = useRef(new Map<string, HTMLDivElement>());
+  const list = threats(topology, sites, active);
+  const attacked = list.some((t) => t.attack);
+  const healthy =
+    live && !list.length && points.length > 0 && points.every((p) => p.status === "ok");
+
+  // Each region's queries follow its site order, as the simulator routes them. The layers
+  // are rebuilt only when a route, a threat or a status changes, not every tick, so the
+  // dashes keep flowing smoothly.
+  const routes = live && topology ? hops(topology, sites) : [];
+  const routeKey = routes.map((h) => `${h.kind}:${h.from.lat},${h.from.lon}>${h.to.id}`).join(",");
+  const statuses = points.map((p) => `${p.id}:${p.status}`).join(",");
+  const key = `${routeKey}|${threatKey(list)}|${statuses}`;
+  const { arcs, rings, tags } = useMemo(
+    () => layers(points, list, routes),
+    [key], // `key` covers everything the layers depend on
+  );
+  const tagCache = useRef(new Map<string, HTMLDivElement>());
+
+  // Fly to frame whatever was just hit (with a flood's source and wherever rerouted
+  // traffic now lands); drift slowly while the network is calm.
+  const shot = useMemo(() => {
+    const spots = [
+      ...list.flatMap((t) => [
+        ...(t.source ? [t.source] : []),
+        ...t.sites.flatMap((id) => topology?.sites.find((s) => s.id === id) ?? []),
+      ]),
+      ...(list.length ? routes.filter((h) => h.kind === "reroute").map((h) => h.to) : []),
+    ];
+    return spots.length ? framing(spots) : null;
+  }, [key]); // `key` covers threats and routes
+  const shotKey = shot ? `${shot.lat.toFixed(0)},${shot.lng.toFixed(0)},${shot.altitude.toFixed(1)}` : "";
+  const lastShot = useRef("");
+  useEffect(() => {
+    if (!ready) return;
+    const controls = globe.current?.controls() as { autoRotate: boolean; autoRotateSpeed: number };
+    if (controls) {
+      controls.autoRotate = !shot;
+      controls.autoRotateSpeed = 0.35;
+    }
+    if (shot && shotKey !== lastShot.current) {
+      globe.current?.pointOfView(shot, 1600);
+    } else if (!shot && lastShot.current) {
+      // All clear: pull back out to the whole hemisphere, where the camera already points.
+      const { lng } = globe.current?.pointOfView() ?? { lng: -32 };
+      globe.current?.pointOfView({ lat: 30, lng, altitude: 2.1 }, 2000);
+    }
+    lastShot.current = shotKey;
+  }, [shotKey, ready]); // `shot` changes exactly when `shotKey` does
 
   return (
     <div ref={container} className="absolute inset-0" aria-label="Globe of anycast sites">
@@ -98,11 +348,14 @@ export function Globe() {
           width={width}
           height={height}
           backgroundColor="rgba(0,0,0,0)"
-          onGlobeReady={() => globe.current?.pointOfView({ lat: 38, lng: -32, altitude: 2.1 }, 0)}
+          onGlobeReady={() => {
+            globe.current?.pointOfView({ lat: 38, lng: -32, altitude: 2.1 }, 0);
+            setReady(true);
+          }}
           globeMaterial={material}
           showAtmosphere
-          atmosphereColor="#3f3f46"
-          atmosphereAltitude={0.12}
+          atmosphereColor={attacked ? ATTACK_AIR : healthy ? HEALTHY_AIR : CALM_AIR}
+          atmosphereAltitude={0.16}
           hexPolygonsData={LAND}
           hexPolygonResolution={3}
           hexPolygonMargin={0.35}
@@ -111,23 +364,32 @@ export function Globe() {
           pointLat="lat"
           pointLng="lon"
           pointColor={(p) => color(p as SitePoint)}
-          pointAltitude={(p) => ((p as SitePoint).status === "alert" ? 0.09 : 0.03)}
-          pointRadius={0.55}
+          pointAltitude={(p) => ((p as SitePoint).status === "alert" ? 0.1 : 0.04)}
+          pointRadius={1.05}
           pointsTransitionDuration={300}
           pointLabel={(p) => `${(p as SitePoint).name}: click for details`}
           onPointClick={(p) => select((p as SitePoint).id)}
-          htmlElementsData={flagged}
+          arcsData={arcs}
+          arcColor={arcColour}
+          arcDashLength={arcDash}
+          arcDashGap={arcGap}
+          arcDashAnimateTime={arcTime}
+          arcStroke={arcStroke}
+          arcAltitude={arcLift}
+          arcAltitudeAutoScale={0.4}
+          arcsTransitionDuration={0}
+          htmlElementsData={tags}
           htmlLat="lat"
           htmlLng="lon"
           htmlAltitude={0.1}
-          htmlElement={(p) => tagFor(tags.current, p as SitePoint)}
-          ringsData={alerts}
+          htmlElement={(t) => tagFor(tagCache.current, t as Tag)}
+          ringsData={rings}
           ringLat="lat"
           ringLng="lon"
-          ringColor={ringColor}
-          ringMaxRadius={5}
-          ringPropagationSpeed={2.5}
-          ringRepeatPeriod={900}
+          ringColor={ringColour}
+          ringMaxRadius={ringRadius}
+          ringPropagationSpeed={ringSpeed}
+          ringRepeatPeriod={ringPeriod}
         />
       )}
     </div>

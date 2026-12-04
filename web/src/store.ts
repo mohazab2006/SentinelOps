@@ -36,6 +36,7 @@ interface Shown {
   approvals: ApprovalView[];
   holds: HoldView[];
   chaos: ChaosView[];
+  active: ChaosView[];
 }
 
 interface ConsoleState extends Shown {
@@ -80,6 +81,7 @@ const EMPTY: Shown = {
   approvals: [],
   holds: [],
   chaos: [],
+  active: [],
 };
 
 const RUN_RESET = {
@@ -111,7 +113,16 @@ export function shownAt(frames: TickFrame[], index: number): Shown {
     approvals: frame.approvals,
     holds: frame.holds,
     chaos: frame.chaos,
+    active: frame.active,
   };
+}
+
+/** The oldest request the operator can still answer now: live, not replaying, not yet answered. */
+export function pendingApproval(
+  state: Pick<ConsoleState, "phase" | "cursor" | "approvals" | "answered">,
+): ApprovalView | undefined {
+  if (state.phase !== "live" || state.cursor !== null) return undefined;
+  return state.approvals.find((a) => !state.answered.includes(a.request_id));
 }
 
 let socket: WebSocket | null = null;

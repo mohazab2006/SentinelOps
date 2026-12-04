@@ -148,7 +148,7 @@ def fit_models(
 
 @functools.cache
 def default_models() -> SentinelModels:
-    """The default models for the default topology, fitted once per process (about 90 s)."""
+    """The default models for the default topology, fitted once per process (a few minutes)."""
     return fit_models(default_topology())
 
 

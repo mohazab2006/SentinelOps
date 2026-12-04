@@ -35,12 +35,13 @@ class SiteInfo(_Message):
 
 
 class RegionInfo(_Message):
-    """A client region (where queries come from)."""
+    """A client region (where queries come from) and its anycast site order, best first."""
 
     id: str
     name: str
     lat: float
     lon: float
+    preferences: list[str] = []
 
 
 class TopologyInfo(_Message):
@@ -165,7 +166,7 @@ class HoldView(_Message):
 
 
 class ChaosView(_Message):
-    """A fault the operator injected (``onset`` is the first tick it is active)."""
+    """A fault: one the operator injected, or one active now (``onset``: its first tick)."""
 
     kind: str
     target: str
@@ -177,7 +178,9 @@ class TickFrame(_Message):
 
     Every site's state, the operator-visible events, the agent's incidents
     (empty for agents that don't track any) and the approval requests still
-    waiting for the operator.
+    waiting for the operator. ``active`` is ground truth for the operator's
+    display (the faults in effect this tick, scheduled or injected and not yet
+    cleared); the agent never sees it.
     """
 
     type: Literal["tick"] = "tick"
@@ -188,6 +191,7 @@ class TickFrame(_Message):
     approvals: list[ApprovalView] = []
     holds: list[HoldView] = []
     chaos: list[ChaosView] = []
+    active: list[ChaosView] = []
 
 
 class Preparing(_Message):
