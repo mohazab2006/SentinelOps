@@ -3,6 +3,8 @@
 **AI-assisted diagnosis and self-healing for a simulated anycast DNS network.**
 
 [![CI](https://github.com/mohazab2006/SentinelOps/actions/workflows/ci.yml/badge.svg)](https://github.com/mohazab2006/SentinelOps/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
+![Console: React + TypeScript](https://img.shields.io/badge/console-React%20%2B%20TypeScript-257de0)
 
 SentinelOps is an agent that watches a simulated global DNS service, works out
 what has gone wrong when something breaks, repairs it when operator policy
@@ -10,22 +12,136 @@ allows, verifies that the repair worked, and hands the incident to an engineer
 with a clear explanation when it cannot. It is a COMP 3106 (Introduction to
 Artificial Intelligence) project at Carleton University, Fall 2026.
 
-> **Status:** in active development — see [ROADMAP.md](ROADMAP.md) for
-> milestone progress.
+![A DDoS flood from Tokyo's clients hits Singapore; the agent diagnoses a flood at 97%](docs/images/console-attack.webp)
 
-## Motivation
+<sub>A DDoS flood, live in the operations console. The globe and the banner show the
+simulator's ground truth, which the agent never sees: attack traffic from Tokyo's
+clients overloading Singapore. The incident panel shows what the agent worked out
+from telemetry alone: likely a flood (97%), planning its response.</sub>
+
+## Highlights
+
+- **Detects** anomalies per site with an Isolation Forest over windows of telemetry.
+- **Diagnoses** the fault with a Bayesian network, choosing each probe by the
+  information it is expected to give per second.
+- **Plans** by forecasting every candidate action against every plausible fault,
+  network-wide, before acting.
+- **Acts only as allowed**: autonomy presets and maintenance holds decide what
+  runs on its own, what waits for a person, and what is blocked.
+- **Verifies** recovery, restores traffic gradually, rolls back if errors return,
+  and writes an engineer handoff report when it gives up.
+- **Shows its work** in a live operations console: inject faults, approve
+  actions, replay any moment, and compare agents on the same incident.
+- **Measured, not claimed**: paired comparisons against a threshold-rule
+  baseline and two ablations, with bootstrap confidence intervals.
+
+## Quick start
+
+Requirements: [uv](https://docs.astral.sh/uv/) (it installs the right Python
+version automatically) and Node 22 for the console.
+
+```bash
+git clone https://github.com/mohazab2006/SentinelOps.git
+cd SentinelOps
+uv sync
+cd web && npm ci && npm run build && cd ..   # build the console once
+uv run sentinelops serve                     # then open http://127.0.0.1:8000
+```
+
+`serve` fits the agent's models in the background when it starts (a few
+minutes, depending on the machine); a SentinelOps run started before that says
+so and waits. Pick a scenario, an agent and an autonomy preset, and press
+**Start run**.
+
+## The operations console
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/console-healthy.webp" alt="All six sites healthy: the globe glows green and client traffic flows to each region's site"></td>
+    <td width="50%"><img src="docs/images/console-failover.webp" alt="Singapore is down and withdrawn; its traffic bounces to Frankfurt and Toronto"></td>
+  </tr>
+  <tr>
+    <td><b>All clear.</b> Every site healthy: the globe glows green and each client
+    region's queries flow to the site anycast routes them to.</td>
+    <td><b>Failover.</b> Singapore suffers a site outage and is withdrawn; its
+    traffic visibly bounces off it to the next sites in each region's order.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/console-approval.webp" alt="The agent asks to restart yyz-1; Approve and Reject appear over the globe"></td>
+    <td><img src="docs/images/console-evaluation.webp" alt="The same crash replayed with no agent, the rule baseline and SentinelOps"></td>
+  </tr>
+  <tr>
+    <td><b>Approval.</b> Under the conservative preset the agent diagnoses a crash
+    and asks to restart the server; approve or reject over the globe, or press
+    A or R.</td>
+    <td><b>Evaluation.</b> The same incident replayed with no agent, the rule
+    baseline and SentinelOps, next to the saved experiment results.</td>
+  </tr>
+</table>
+
+**Watching a run.** The globe streams every tick: a site turns amber when the
+detector flags one window and red once the alert persists. The large numbers
+over the map count healthy and alerting sites, open incidents and requests
+waiting for you. The Incidents panel follows each incident the SentinelOps
+agent opens (its diagnosis, chosen action, a six-step lifecycle bar from detect
+to close, its timeline, and the engineer handoff if it escalates).
+
+**Ground truth on the globe.** The globe also draws what is really happening,
+which the agent never sees: each client region's queries following its anycast
+route (bouncing off a withdrawn site to the next one), a DDoS flood as red
+attack traffic from the region into the sites it overloads, a legitimate surge
+in amber, and a red ring wherever a server or site has failed. The camera flies
+to whatever was hit, and a banner names the fault, so you can check the agent's
+diagnosis against it.
+
+**Taking part.** While a run plays, the Operator panel lets you:
+
+- **Inject chaos**: pick a fault (crash, exhaustion, hardware, path loss, site
+  outage, flood or benign surge) and its target; it starts at the next tick.
+  The `calm` scenario has no scheduled faults, so every incident is one you
+  injected.
+- **Put a site on maintenance hold**: the agent may still detect and diagnose a
+  fault there but must not act on it, and its incident says which hold stops
+  it. Release the hold and it carries on.
+- **Pause, resume or change speed.**
+
+**Replay.** Every tick is kept, so the timeline under the globe replays the
+run: drag it, press play, or click a marker (an injected fault, a hold, an
+opened incident, a finished action) to jump there. Click a site on the globe or
+in the table for its readings over the last 300 ticks, the agent's diagnosis
+and reasoning, and its probes and actions, all at the replayed tick.
+
+**Evaluation view.** Replays the current scenario with no agent, the rule
+baseline and SentinelOps and draws their failure rates over the same incident
+window, and shows the saved results of `sentinelops experiment` (`serve
+--results DIR`, default `results/tune`).
+
+**Keyboard.**
+
+| Key | Action |
+|---|---|
+| <kbd>Space</kbd> | pause or resume the run |
+| <kbd>←</kbd> <kbd>→</kbd> | step the replay (with <kbd>Shift</kbd>: 10 ticks) |
+| <kbd>L</kbd> | back to live |
+| <kbd>A</kbd> / <kbd>R</kbd> | approve or reject the oldest request |
+| <kbd>Esc</kbd> | close the site panel |
+
+For frontend work, run `uv run sentinelops serve` and `npm run dev` in `web/`
+together; Vite proxies `/api` and `/ws` to the server.
+
+## Why
 
 Operating anycast DNS means many sites announce the same service address and
 each client is routed to its nearest site. When a site degrades, engineers
 compare CPU, packet-loss and latency graphs, test the affected servers, decide
 whether to restart a server or withdraw the site, and then confirm recovery.
-Even routine incidents demand this attention, and the wrong move — withdrawing
-a site whose neighbours cannot absorb its traffic — can widen an outage.
+Even routine incidents demand this attention, and the wrong move (withdrawing
+a site whose neighbours cannot absorb its traffic) can widen an outage.
 SentinelOps automates these repeated checks and permitted repairs, and is
 evaluated on whether it reduces failed legitimate queries and operator
 interventions compared with fixed threshold rules.
 
-## Approach
+## How it works
 
 | Stage | Method |
 |---|---|
@@ -36,22 +152,16 @@ interventions compared with fixed threshold rules.
 | Verify | Sustained recovery checks, gradual traffic restoration and rollback if errors recur |
 
 The environment is a discrete-time simulator of six sites (Ottawa, Toronto,
-London, Frankfurt, Paris, Singapore) with two servers and a bounded queue each.
-Seeded scenarios inject service crashes, resource exhaustion, hardware faults,
-path loss, site outages and malicious query floods, alongside benign traffic
-surges of similar volume.
+London, Frankfurt, Paris, Singapore) with two servers and a bounded queue each,
+serving eleven client regions over anycast. Seeded scenarios inject service
+crashes, resource exhaustion, hardware faults, path loss, site outages and
+malicious query floods, alongside benign traffic surges of similar volume.
+[docs/architecture.md](docs/architecture.md) describes every module and the
+contracts between them.
 
-## Getting started
+## Command line
 
-Requirements: [uv](https://docs.astral.sh/uv/) (it installs the right Python
-version automatically).
-
-```bash
-git clone https://github.com/mohazab2006/SentinelOps.git
-cd SentinelOps
-uv sync
-uv run sentinelops --help
-```
+### Running agents
 
 Run an agent on seeded scenarios and see the share of legitimate queries that
 failed (each seed fixes the fault, the demand and the monitoring noise):
@@ -63,7 +173,7 @@ uv run sentinelops run --family crash --agent sentinel --seeds 0-4
 ```
 
 The `sentinel` agent fits its detector and diagnosis network on train-split
-runs the first time it is used in a process, which takes about a minute and a half.
+runs the first time it is used in a process, which takes a few minutes.
 
 Families: `crash`, `exhaustion`, `hardware`, `path_loss`, `site_outage`,
 `flood`, `benign_surge`, `mixed`. Add `--events DIR` to save each run's event
@@ -121,49 +231,6 @@ run only some (`headline`, `stress`, `ablations`, `presets`), and add
 `--replot` to redraw from the saved runs without running anything. The whole
 tune split takes a few hours on a 12-core machine; `--seeds 100-119` halves it.
 
-### Operations console
-
-The console streams a live run to a globe: each site turns amber when the
-detector flags one window and red once the alert persists. Pick a scenario,
-an agent and an autonomy preset: the Incidents panel follows each incident the
-SentinelOps agent opens (diagnosis, chosen action, timeline, and the engineer
-handoff if it escalates), and the Approvals panel shows every action the
-preset holds for a person, with Approve and Reject.
-
-While a run plays, the Operator panel lets you:
-
-- **Inject chaos**: pick a fault (crash, exhaustion, hardware, path loss, site
-  outage, flood or benign surge) and its target; it starts at the next tick.
-  The `calm` scenario has no scheduled faults, so every incident is one you
-  injected.
-- **Put a site on maintenance hold**: the agent may still detect and diagnose a
-  fault there but must not act on it, and its incident says which hold stops
-  it. Release the hold and it carries on.
-- **Pause, resume or change speed.**
-
-Every tick is kept, so the timeline under the globe replays the run: drag it,
-press play, or click a marker (an injected fault, a hold, an opened incident, a
-finished action) to jump there. Click a site on the globe or in the table for
-its readings over the last 300 ticks, the agent's diagnosis and reasoning, and
-its probes and actions, all at the replayed tick.
-
-The **Evaluation** view replays the current scenario with no agent, the rule
-baseline and SentinelOps and draws their failure rates over the same incident
-window, and shows the saved results of `sentinelops experiment` (`serve
---results DIR`, default `results/tune`).
-
-```bash
-cd web && npm ci && npm run build && cd ..   # build the console once (Node 22)
-uv run sentinelops serve                     # then open http://127.0.0.1:8000
-```
-
-`serve` fits the agent's models in the background when it starts (a few
-minutes, depending on the machine); a SentinelOps run started before that says
-so and waits.
-
-For frontend work, run `uv run sentinelops serve` and `npm run dev` in `web/`
-together; Vite proxies `/api` and `/ws` to the server.
-
 ## Development
 
 ```bash
@@ -173,7 +240,8 @@ uv run ruff format .     # format
 uv run mypy              # type-check
 ```
 
-Every push runs the same checks in GitHub Actions on Linux and Windows.
+Every push runs the same checks in GitHub Actions on Linux and Windows. See
+[ROADMAP.md](ROADMAP.md) for milestone progress.
 
 ## Project layout
 
@@ -192,6 +260,7 @@ src/sentinelops/
   api/        API for the operations console
 web/          operations console (React, TypeScript, globe)
 tests/        unit and integration tests
+docs/         architecture notes and screenshots
 ```
 
 ## Team
