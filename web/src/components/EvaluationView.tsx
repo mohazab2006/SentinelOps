@@ -310,7 +310,7 @@ export function EvaluationView() {
         </Card>
       )}
       {evaluation && evaluation.sections.length > 0 && (
-        <p className="text-[11px] text-zinc-600">Source: {evaluation.source}</p>
+        <p className="text-[11px] text-zinc-500">Source: {evaluation.source}</p>
       )}
     </div>
   );

@@ -69,7 +69,14 @@ export function SiteTable() {
           return (
             <tr
               key={site.id}
+              tabIndex={0}
+              aria-selected={selected === site.id}
               onClick={() => select(selected === site.id ? null : site.id)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                select(selected === site.id ? null : site.id);
+              }}
               className={`cursor-pointer transition-colors hover:bg-zinc-900/70 ${selected === site.id ? "bg-zinc-900" : ""}`}
             >
               <td className="py-2">

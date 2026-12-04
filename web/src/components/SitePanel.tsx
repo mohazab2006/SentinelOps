@@ -102,7 +102,7 @@ export function SitePanel() {
 
   return (
     <aside
-      className="pointer-events-auto absolute right-4 top-4 z-10 max-h-[calc(100%-2rem)] w-80 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/90 p-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.6)] backdrop-blur"
+      className="rise pointer-events-auto absolute right-4 top-4 z-10 max-h-[calc(100%-2rem)] w-80 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950/90 p-4 shadow-[0_20px_40px_-15px_rgba(0,0,0,0.6)] backdrop-blur"
       aria-label={`${site?.name ?? selected} details`}
     >
       <div className="flex items-start justify-between gap-2">

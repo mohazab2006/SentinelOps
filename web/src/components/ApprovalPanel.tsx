@@ -17,6 +17,8 @@ export function ApprovalPanel() {
   const tick = useConsole((s) => s.tick);
   const run = useConsole((s) => s.run);
   const decide = useConsole((s) => s.decide);
+  // Answers only reach a live run that is being followed, not a replay or a finished run.
+  const open = useConsole((s) => s.phase === "live" && s.cursor === null);
 
   if (!approvals.length) {
     return (
@@ -34,7 +36,7 @@ export function ApprovalPanel() {
         return (
           <li
             key={request.request_id}
-            className="rounded-md border border-sky-400/25 bg-sky-400/5 px-3 py-2.5"
+            className="rise rounded-md border border-sky-400/25 bg-sky-400/5 px-3 py-2.5"
           >
             <div className="flex items-baseline justify-between gap-3">
               <span className="font-mono text-sm text-zinc-100">{request.action}</span>
@@ -52,7 +54,7 @@ export function ApprovalPanel() {
             <div className="mt-2 flex gap-2">
               <button
                 type="button"
-                disabled={done}
+                disabled={done || !open}
                 onClick={() => decide(request.request_id, true)}
                 className={`${button} bg-emerald-400 text-zinc-950 hover:bg-emerald-300`}
               >
@@ -61,7 +63,7 @@ export function ApprovalPanel() {
               </button>
               <button
                 type="button"
-                disabled={done}
+                disabled={done || !open}
                 onClick={() => decide(request.request_id, false)}
                 className={`${button} border border-zinc-700 text-zinc-200 hover:bg-zinc-800`}
               >

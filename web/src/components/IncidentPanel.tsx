@@ -1,7 +1,7 @@
 import { CaretRight, DownloadSimple, UserSwitch } from "@phosphor-icons/react";
 
 import type { Handoff, IncidentView } from "../api";
-import { label, percent, PHASE_LABEL, PHASE_TONE, TONE_CLASS } from "../labels";
+import { label, percent, PHASE_LABEL, PHASE_TONE, TONE_CLASS, type Tone } from "../labels";
 import { useConsole } from "../store";
 
 function download(handoff: Handoff, incident: IncidentView) {
@@ -41,11 +41,52 @@ function HandoffBox({ incident }: { incident: IncidentView }) {
   );
 }
 
+// The incident's lifecycle in six steps; each step covers one or more agent phases.
+const STEPS: { name: string; phases: string[] }[] = [
+  { name: "Detect", phases: ["detected"] },
+  { name: "Diagnose", phases: ["diagnosing"] },
+  { name: "Plan", phases: ["planning", "awaiting_approval"] },
+  { name: "Act", phases: ["executing"] },
+  { name: "Verify", phases: ["verifying", "restoring"] },
+  { name: "Close", phases: ["resolved", "escalated"] },
+];
+
+const BAR: Record<Tone, string> = {
+  active: "bg-amber-300",
+  waiting: "bg-sky-300",
+  done: "bg-emerald-300",
+  handed: "bg-rose-300",
+};
+
+/** Where the incident is in its lifecycle: done steps grey, the current one in its tone. */
+function Steps({ phase }: { phase: string }) {
+  const at = STEPS.findIndex((s) => s.phases.includes(phase));
+  const tone = PHASE_TONE[phase] ?? "active";
+  return (
+    <ol className="mt-2.5 grid grid-cols-6 gap-1" aria-label={`Step ${at + 1} of ${STEPS.length}`}>
+      {STEPS.map((step, i) => (
+        <li key={step.name} aria-current={i === at ? "step" : undefined}>
+          <div
+            className={`h-1 rounded-full transition-colors duration-300 ${
+              i < at ? "bg-zinc-500" : i === at ? BAR[tone] : "bg-zinc-800"
+            }`}
+          />
+          <span
+            className={`mt-1 block text-[10px] ${i === at ? "text-zinc-100" : "text-zinc-500"}`}
+          >
+            {step.name}
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function Incident({ incident, siteName }: { incident: IncidentView; siteName: string }) {
   const tone = PHASE_TONE[incident.phase] ?? "active";
   const top = incident.hypotheses[0];
   return (
-    <li className="py-3 first:pt-0 last:pb-0">
+    <li className="rise py-3 first:pt-0 last:pb-0">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-zinc-100">
@@ -63,6 +104,7 @@ function Incident({ incident, siteName }: { incident: IncidentView; siteName: st
           {PHASE_LABEL[incident.phase] ?? label(incident.phase)}
         </span>
       </div>
+      <Steps phase={incident.phase} />
       <HandoffBox incident={incident} />
       <details className="group mt-2">
         <summary className="flex cursor-pointer list-none items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300">

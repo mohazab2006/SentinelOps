@@ -53,7 +53,7 @@ export function RunControls() {
           aria-invalid={!seedValid}
           aria-describedby="seed-help"
         />
-        <span id="seed-help" className={seedValid ? "text-zinc-600" : "text-rose-400"}>
+        <span id="seed-help" className={seedValid ? "text-zinc-500" : "text-rose-400"}>
           {seedValid ? "Same seed, same incident" : "Whole number, 0 or more"}
         </span>
       </label>
@@ -81,7 +81,7 @@ export function RunControls() {
             </option>
           ))}
         </select>
-        <span id="preset-help" className="text-zinc-600">
+        <span id="preset-help" className="text-zinc-500">
           {PRESET_DESCRIPTION[preset] ?? ""}
         </span>
       </label>

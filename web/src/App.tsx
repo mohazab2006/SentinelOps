@@ -7,11 +7,21 @@ import { EventFeed } from "./components/EventFeed";
 import { EvaluationView } from "./components/EvaluationView";
 import { IncidentPanel } from "./components/IncidentPanel";
 import { OperatorPanel } from "./components/OperatorPanel";
+import {
+  AlertGlow,
+  ApprovalCallout,
+  HealthyGlow,
+  Frame,
+  PreparingCard,
+  StatusStrip,
+  ThreatBanner,
+} from "./components/Overlays";
 import { label } from "./labels";
 import { RunControls } from "./components/RunControls";
 import { SitePanel } from "./components/SitePanel";
 import { SiteTable } from "./components/SiteTable";
 import { Timeline } from "./components/Timeline";
+import { SHORTCUTS, useShortcuts } from "./shortcuts";
 import { useConsole, type Phase, type View } from "./store";
 import { STATUS_COLOR, STATUS_LABEL } from "./status";
 
@@ -39,7 +49,7 @@ function Section({
 }) {
   return (
     <section className="border-t border-zinc-800/80 px-5 py-4 first:border-t-0">
-      <h2 className="mb-3 flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+      <h2 className="mb-3 flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-zinc-400">
         {title}
         {count ? (
           <span className="rounded-full bg-sky-400/15 px-1.5 font-mono text-[10px] text-sky-200">
@@ -140,12 +150,12 @@ function GlobeOverlay() {
   const phase = useConsole((s) => s.phase);
   const sites = useConsole((s) => s.sites);
   const result = useConsole((s) => s.result);
-  const notice = useConsole((s) => s.notice);
   const alerting = Object.values(sites).filter((s) => s.status === "alert").length;
   let headline: string;
   if (phase === "idle" || phase === "loading") headline = "Start a run to stream live telemetry";
-  else if (phase === "connecting") headline = "Starting the simulation";
-  else if (phase === "preparing") headline = notice ?? "Preparing the run";
+  else if (phase === "connecting" || phase === "preparing") headline = "";
+  else if (Object.values(sites).every((s) => s.status === "warmup"))
+    headline = "Learning each site's normal traffic";
   else if (alerting) headline = `${alerting} site${alerting > 1 ? "s" : ""} alerting`;
   else headline = "All sites within normal range";
   return (
@@ -153,9 +163,9 @@ function GlobeOverlay() {
       <Timeline />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-sm text-zinc-200">{headline}</p>
+          <p className="text-base text-zinc-100">{headline}</p>
           {result && (
-            <p className="mt-1 font-mono text-xs text-zinc-400">
+            <p className="mt-1 font-mono text-sm text-zinc-300">
               legitimate queries failed: {(result.legit_failure_share * 100).toFixed(2)}%
             </p>
           )}
@@ -163,6 +173,23 @@ function GlobeOverlay() {
         <Legend />
       </div>
     </div>
+  );
+}
+
+function Shortcuts() {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+      {SHORTCUTS.map(([keys, action]) => (
+        <div key={keys} className="contents">
+          <dt>
+            <kbd className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200">
+              {keys}
+            </kbd>
+          </dt>
+          <dd className="self-center text-zinc-400">{action}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -195,6 +222,7 @@ export function App() {
   const waiting = useConsole((s) => s.approvals.length);
   const ready = useConsole((s) => s.topology !== null);
   const view = useConsole((s) => s.view);
+  useShortcuts();
   useEffect(() => {
     void load();
   }, [load]);
@@ -208,12 +236,21 @@ export function App() {
         </main>
       ) : (
         <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px]">
-          <div className="relative min-h-[420px] overflow-hidden bg-[radial-gradient(ellipse_at_center,#18181b_0%,#09090b_70%)]">
+          <div className="relative min-h-[420px] overflow-hidden bg-[radial-gradient(ellipse_at_center,#0c1420_0%,#09090b_68%)]">
+            <HealthyGlow />
             {ready && (
               <Suspense fallback={null}>
                 <Globe />
               </Suspense>
             )}
+            <div className="pointer-events-none absolute left-4 top-4 z-10 flex max-w-[calc(100%-2rem)] flex-col items-start gap-3 lg:max-w-[calc(100%-23rem)]">
+              <StatusStrip />
+              <ThreatBanner />
+              <ApprovalCallout />
+            </div>
+            <AlertGlow />
+            <Frame />
+            <PreparingCard />
             <GlobeOverlay />
             <SitePanel />
           </div>
@@ -234,6 +271,9 @@ export function App() {
             <Section title="Sites">{ready ? <SiteTable /> : <SkeletonRows />}</Section>
             <Section title="Agent activity">
               <EventFeed />
+            </Section>
+            <Section title="Keyboard">
+              <Shortcuts />
             </Section>
           </aside>
         </main>
