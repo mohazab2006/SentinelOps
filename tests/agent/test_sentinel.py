@@ -23,7 +23,7 @@ from sentinelops.agent.sentinel import (
 )
 from sentinelops.diagnose.inference import Belief, hypotheses
 from sentinelops.eval.harness import make_agent, simulate
-from sentinelops.policy import Preset, ScriptedApprover, build_policy
+from sentinelops.policy import MaintenanceHold, Preset, ScriptedApprover, build_policy
 from sentinelops.policy.rules import Decision, Rule, RuleSet
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.actions import Action, ActionKind, ActionStatus, ActionUpdate
@@ -202,6 +202,34 @@ def test_the_agent_does_not_ask_for_blocked_actions(models: SentinelModels) -> N
     assert _sent(env) == []
     (incident,) = _on(agent, "yyz")
     assert _reasons(incident)[-1] == "waiting is best"
+
+
+def test_a_maintenance_hold_is_named_and_releasing_it_lets_the_agent_fix(
+    models: SentinelModels,
+) -> None:
+    held = build_policy(
+        Preset.FULL_AUTONOMY, holds=[MaintenanceHold("yyz", reason="rack rebuild")], topology=TOPO
+    )
+    agent, env = _run(models, (CRASH,), policy=held)
+    assert _sent(env) == []
+    (incident,) = _on(agent, "yyz")
+    assert _reasons(incident)[-1] == "not acting: maintenance hold on yyz: rack rebuild"
+    assert incident.belief is not None  # diagnosed, just not acted on
+
+    # The same incident with the hold lifted mid-run: the agent restarts the server.
+    agent = SentinelAgent(models)
+    env = DnsEnv(TOPO, (CRASH,), 900, seed=0, policy=held)
+    agent.use_policy(held)
+    agent.reset(TOPO)
+    obs = env.reset()
+    while not env.done:
+        if obs.tick == 500:
+            free = build_policy(Preset.FULL_AUTONOMY, topology=TOPO)
+            env.policy = free
+            agent.use_policy(free)
+        obs = env.step(agent.act(obs))
+    assert ("restart", "yyz-1") in _sent(env)
+    assert env.truth.cleared == {0}
 
 
 def test_a_blocked_action_is_not_asked_for_again(models: SentinelModels) -> None:

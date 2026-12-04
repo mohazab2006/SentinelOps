@@ -265,6 +265,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="built web console to serve at / (default: web/dist, if it exists)",
     )
+    serve.add_argument(
+        "--results",
+        type=Path,
+        default=Path("results/tune"),
+        metavar="DIR",
+        help="output of `sentinelops experiment` for the evaluation view (default: results/tune)",
+    )
     serve.set_defaults(subparser=serve)
     return parser
 
@@ -476,7 +483,9 @@ def _serve(args: argparse.Namespace) -> int:
             "(build it with `npm run build` in web/, or pass --console DIR)",
             file=sys.stderr,
         )
-    app = create_app(static_dir=args.console, fit_models_at_startup=True)
+    app = create_app(
+        static_dir=args.console, fit_models_at_startup=True, runs_dir=args.results / "runs"
+    )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

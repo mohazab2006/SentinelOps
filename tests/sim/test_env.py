@@ -423,3 +423,49 @@ def test_fixing_after_a_fault_ended_does_not_log_a_clear() -> None:
         "fault_started",
         "fault_ended",
     ]
+
+
+# ------------------------------------------------------------------- chaos injection
+
+
+def test_injected_fault_behaves_like_a_scheduled_one() -> None:
+    crash = Fault(FaultKind.CRASH, "yyz-1", 100, None, 1.0)
+    scheduled, _ = _run([crash], horizon=300)
+    env = DnsEnv(TOPO, (), 300, 0)
+    env.reset()
+    while env.tick < 50:
+        env.step(())
+    assert env.inject(crash) == 0
+    while not env.done:
+        env.step(())
+    assert env.faults == (crash,)
+    assert env.truth.faults == (crash,)
+    np.testing.assert_array_equal(env.truth.legit_failed, scheduled.truth.legit_failed)
+    assert [e.name for e in env.events if e.name.startswith("fault")] == ["fault_started"]
+
+
+def test_injected_fault_gets_the_next_index_and_reset_keeps_it() -> None:
+    env = DnsEnv(TOPO, [Fault(FaultKind.CRASH, "ott-1", 400, None, 1.0)], 300, 0)
+    env.reset()
+    outage = Fault(FaultKind.SITE_OUTAGE, "lon", 20, None, 1.0)
+    assert env.inject(outage) == 1
+    env.reset()
+    assert env.faults[1] == outage
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        (Fault(FaultKind.CRASH, "lon", 20, None, 1.0), "not a server"),
+        (Fault(FaultKind.CRASH, "lon-1", 10, None, 1.0), "must start after tick 10"),
+        (Fault(FaultKind.CRASH, "lon-1", 300, None, 1.0), "before 300"),
+    ],
+)
+def test_inject_rejects_a_bad_target_or_onset(fault: Fault, message: str) -> None:
+    env = DnsEnv(TOPO, (), 300, 0)
+    env.reset()
+    while env.tick < 10:
+        env.step(())
+    with pytest.raises(ValueError, match=message):
+        env.inject(fault)
+    assert env.faults == ()

@@ -21,9 +21,11 @@ from sentinelops.api.app import (
     ALERT_THRESHOLD,
     VISIBLE_EVENTS,
     LiveRun,
+    chaos_fault,
     create_app,
     incident_view,
 )
+from sentinelops.api.schemas import Decision, Hold, Inject, Notice, Playback, Release
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.detect.features import WARMUP_TICKS
 from sentinelops.policy import Preset
@@ -86,7 +88,12 @@ def test_topology_has_every_site_with_coordinates(client: TestClient) -> None:
 
 def test_options(client: TestClient) -> None:
     body = client.get("/api/options").json()
-    assert body["families"] == list(FAMILIES)
+    assert body["families"] == ["calm", *FAMILIES]
+    chaos = {c["kind"]: c for c in body["chaos"]}
+    assert chaos["crash"]["target_type"] == "server"
+    assert "lon-1" in chaos["crash"]["targets"]
+    assert chaos["site_outage"]["targets"] == sorted(TOPO.sites)
+    assert chaos["flood"]["target_type"] == "region"
     assert "noop" in body["agents"]
     assert body["presets"] == [p.value for p in Preset]
     assert body["alert_threshold"] == ALERT_THRESHOLD
@@ -347,3 +354,100 @@ def test_given_models_skip_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     client = TestClient(create_app(topology=TOPO, detector=_detector(), models=_models()))
     messages = _messages(client, "/ws/live?agent=sentinel&speed=1000")
     assert messages[0]["type"] == "run_started"
+
+
+# ------------------------------------------------------- holds, chaos, playback
+
+
+def test_a_hold_blocks_the_site_and_rejects_its_waiting_requests() -> None:
+    run = _conservative_rules_run()
+    frame = run.step()
+    while not frame.approvals:
+        frame = run.step()
+    assert run.apply(Hold(site="lon", reason="rack rebuild")) is None
+    frame = run.step()
+    assert frame.holds[0].model_dump() == {
+        "site": "lon",
+        "reason": "rack rebuild",
+        "since": frame.tick - 1,
+    }
+    assert not frame.approvals
+    assert [e["status"] for e in frame.events if e["event"] == "action"] == ["rejected"]
+    for _ in range(40):  # the baseline keeps asking; the hold blocks it
+        frame = run.step()
+    blocked = [e for e in frame.events if e.get("status") == "blocked"]
+    assert all(e["target"].startswith("lon") for e in blocked)
+    assert run.apply(Release(site="lon")) is None
+    assert run.step().holds == []
+
+
+def test_bad_requests_get_a_notice_and_change_nothing() -> None:
+    run = _conservative_rules_run()
+    run.step()
+    assert run.apply(Hold(site="mars")) == Notice(message="unknown site 'mars'")
+    assert run.apply(Release(site="lon")) == Notice(message="'lon' is not on hold")
+    notice = run.apply(Inject(kind="crash", target="lon"))
+    assert isinstance(notice, Notice) and "not a server" in notice.message
+    notice = run.apply(Inject(kind="meteor", target="lon"))
+    assert isinstance(notice, Notice)
+    assert run.apply(Decision(request_id=99, approve=True)) is None  # stale clicks are silent
+    frame = run.step()
+    assert frame.holds == [] and frame.chaos == []
+
+
+def test_an_injected_fault_starts_next_tick_and_is_shown_to_the_operator() -> None:
+    run = LiveRun(Scenario("calm", 0, SHORT, ()), "noop", TOPO, _detector())
+    for _ in range(10):
+        run.step()
+    assert run.apply(Inject(kind="site_outage", target="par")) is None
+    frame = run.step()
+    assert [c.model_dump() for c in frame.chaos] == [
+        {"kind": "site_outage", "target": "par", "onset": 10}
+    ]
+    assert run.env.faults == (chaos_fault("site_outage", "par", 10),)
+    for _ in range(5):
+        frame = run.step()
+    assert frame.sites["par"].qps == pytest.approx(0, abs=1)
+
+
+def test_chaos_faults_use_fixed_settings() -> None:
+    assert chaos_fault("crash", "lon-1", 5) == Fault(FaultKind.CRASH, "lon-1", 5, None, 0.8)
+    assert chaos_fault("path_loss", "lon", 5).severity == 0.6
+    assert chaos_fault("flood", "eu-west", 5).duration == 400
+
+
+def test_playback_changes_are_echoed() -> None:
+    run = _conservative_rules_run()
+    assert run.apply(Playback(paused=True)) == Playback(paused=True, speed=20.0)
+    assert run.apply(Playback(speed=50)) == Playback(paused=True, speed=50.0)
+
+
+def test_a_calm_run_has_no_scheduled_faults_and_can_be_paused_over_the_socket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_HORIZON", SHORT)
+    client = TestClient(create_app(topology=TOPO, detector=_detector()))
+    with client.websocket_connect("/ws/live?family=calm&speed=1000") as ws:
+        assert json.loads(ws.receive_text())["family"] == "calm"
+        ws.send_text(json.dumps({"type": "playback", "paused": True}))
+        message = json.loads(ws.receive_text())
+        while message["type"] == "tick":
+            message = json.loads(ws.receive_text())
+        assert message == {"type": "playback", "paused": True, "speed": 1000.0}
+        ws.send_text(json.dumps({"type": "inject", "kind": "crash", "target": "ott-1"}))
+        ws.send_text(json.dumps({"type": "playback", "paused": False}))
+        assert json.loads(ws.receive_text())["paused"] is False
+        frame = json.loads(ws.receive_text())
+        assert frame["chaos"][0]["target"] == "ott-1"
+
+
+def test_leaving_while_paused_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module, "DEFAULT_HORIZON", SHORT)
+    client = TestClient(create_app(topology=TOPO, detector=_detector()))
+    with client.websocket_connect("/ws/live?family=calm&speed=1000") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "playback", "paused": True}))
+        while json.loads(ws.receive_text())["type"] == "tick":
+            pass
+    # Leaving the block closed the socket; the server must not hang waiting for messages.
+    assert client.get("/api/health").json()["status"] == "ok"

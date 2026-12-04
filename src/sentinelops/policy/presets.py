@@ -50,6 +50,10 @@ BUSINESS_HOURS = TimeWindow(days=frozenset(range(5)), start_hour=9, end_hour=17)
 """Monday to Friday, 9:00 to 17:00: when traffic is highest."""
 
 
+HOLD_PREFIX = "maintenance hold on "
+"""Start of every maintenance-hold rule's name (see :meth:`MaintenanceHold.rule`)."""
+
+
 @dataclass(frozen=True, slots=True)
 class MaintenanceHold:
     """Engineers are working on a site or server: the agent must not touch it.
@@ -67,7 +71,7 @@ class MaintenanceHold:
 
     def rule(self) -> Rule:
         """Return the BLOCK rule for this hold (any action kind on the target)."""
-        name = f"maintenance hold on {self.target}"
+        name = f"{HOLD_PREFIX}{self.target}"
         if self.reason:
             name += f": {self.reason}"
         return Rule(Decision.BLOCK, targets=frozenset({self.target}), window=self.window, name=name)

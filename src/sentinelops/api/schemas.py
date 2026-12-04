@@ -4,15 +4,17 @@ Every message the server sends carries only what an operator could know:
 telemetry, the detector's verdict, the agent's own actions, probes and
 incidents, and the approval requests. Ground truth (which fault was injected,
 and when) never leaves the server, so the console cannot show more than the
-agent sees. The console sends one message back: a :class:`Decision` on an
-approval request.
+agent sees. The console sends :data:`ConsoleMessage` values back: a
+:class:`Decision` on an approval request, a maintenance hold or its release, a
+chaos injection, and pause/speed changes. Faults the operator injects are shown
+back to the console (the operator knows them); scheduled faults never are.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 Status = Literal["warmup", "ok", "watch", "alert"]
 """A site's state on the globe (see :class:`SiteState`)."""
@@ -48,14 +50,24 @@ class TopologyInfo(_Message):
     regions: list[RegionInfo]
 
 
+class ChaosKind(_Message):
+    """A fault the operator can inject, and what it can target."""
+
+    kind: str
+    target_type: Literal["server", "site", "region"]
+    targets: list[str]
+
+
 class Options(_Message):
-    """What a live run can be started with."""
+    """What a live run can be started with (``calm`` is a run with no scheduled faults)."""
 
     families: list[str]
     agents: list[str]
     presets: list[str]
     horizon: int
     alert_threshold: float
+    chaos: list[ChaosKind] = []
+    max_reason_length: int = 60
 
 
 class SiteState(_Message):
@@ -144,6 +156,22 @@ class RunStarted(_Message):
     alert_threshold: float
 
 
+class HoldView(_Message):
+    """A maintenance hold the operator put on a site: the agent must not act on it."""
+
+    site: str
+    reason: str
+    since: int
+
+
+class ChaosView(_Message):
+    """A fault the operator injected (``onset`` is the first tick it is active)."""
+
+    kind: str
+    target: str
+    onset: int
+
+
 class TickFrame(_Message):
     """One simulated tick.
 
@@ -158,6 +186,8 @@ class TickFrame(_Message):
     events: list[dict[str, str | int | float | bool | None]]
     incidents: list[IncidentView] = []
     approvals: list[ApprovalView] = []
+    holds: list[HoldView] = []
+    chaos: list[ChaosView] = []
 
 
 class Preparing(_Message):
@@ -175,6 +205,50 @@ class Decision(_Message):
     approve: bool
 
 
+class Hold(_Message):
+    """Sent by the console: put a site on maintenance hold (applied before the next tick)."""
+
+    type: Literal["hold"] = "hold"
+    site: str
+    reason: str = Field(default="", max_length=60)
+
+
+class Release(_Message):
+    """Sent by the console: lift a site's maintenance hold."""
+
+    type: Literal["release"] = "release"
+    site: str
+
+
+class Inject(_Message):
+    """Sent by the console: inject a fault, starting at the next tick."""
+
+    type: Literal["inject"] = "inject"
+    kind: str
+    target: str
+
+
+class Playback(_Message):
+    """Sent by the console to pause, resume or change speed; echoed back when applied."""
+
+    type: Literal["playback"] = "playback"
+    paused: bool | None = None
+    speed: float | None = Field(default=None, gt=0, le=1000)
+
+
+ConsoleMessage = Annotated[
+    Decision | Hold | Release | Inject | Playback, Field(discriminator="type")
+]
+"""Anything the console may send during a live run."""
+
+
+class Notice(_Message):
+    """A console request the server could not apply (the run goes on)."""
+
+    type: Literal["notice"] = "notice"
+    message: str
+
+
 class RunFinished(_Message):
     """Last message of a live run."""
 
@@ -188,3 +262,48 @@ class ErrorMessage(_Message):
 
     type: Literal["error"] = "error"
     message: str
+
+
+class EvaluationRow(_Message):
+    """One paired comparison: candidate minus baseline failure share, with its 95% interval.
+
+    Shares are fractions (0.0143 is 1.43%); ``better``/``worse`` count the runs
+    where the candidate failed fewer/more legitimate queries than the baseline.
+    """
+
+    label: str
+    candidate: str
+    baseline: str
+    n: int
+    candidate_mean: float
+    baseline_mean: float
+    difference: float
+    low: float
+    high: float
+    better: int
+    worse: int
+
+
+class EvaluationSection(_Message):
+    """One experiment's comparisons (``headline``, ``stress`` or ``ablations``)."""
+
+    name: str
+    title: str
+    rows: list[EvaluationRow]
+
+
+class PresetRow(_Message):
+    """Mean failure share and approval requests of one agent under one autonomy preset."""
+
+    preset: str
+    agent: str
+    failure_share: float
+    approvals: float
+
+
+class Evaluation(_Message):
+    """The saved experiments' results; empty if ``sentinelops experiment`` has not run."""
+
+    source: str
+    sections: list[EvaluationSection]
+    presets: list[PresetRow]

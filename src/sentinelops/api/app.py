@@ -10,9 +10,11 @@ compared with the alert threshold tuned on the tune split
 :data:`ALERT_PERSISTENCE` alerted ticks in a row. It also holds the agent's
 incidents and the approval requests waiting for the operator, who answers them
 by sending a :class:`~sentinelops.api.schemas.Decision` on the same socket.
-Decisions are applied between ticks, so a run stays deterministic given when
-they arrive. The console only draws what it is sent; it never computes anything
-about the simulation itself.
+The operator can also put a site on maintenance hold (the agent then diagnoses
+it but must not act on it), inject a fault (chaos), and pause or change speed.
+Everything the console sends is applied between ticks, so a run stays
+deterministic given when it arrives. The console only draws what it is sent;
+it never computes anything about the simulation itself.
 
 Run it with ``sentinelops serve``; the built web console is served from the
 same address.
@@ -26,9 +28,9 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from sentinelops import __version__
 from sentinelops.agent.base import Agent, PolicyAware
@@ -42,17 +44,28 @@ from sentinelops.agent.sentinel import (
     default_models,
     describe,
 )
+from sentinelops.api.evaluation import compare_agents, evaluation_summary
 from sentinelops.api.schemas import (
     ApprovalView,
+    ChaosKind,
+    ChaosView,
+    ConsoleMessage,
     Decision,
     ErrorMessage,
+    Evaluation,
     Handoff,
+    Hold,
+    HoldView,
     Hypothesis,
     IncidentView,
+    Inject,
+    Notice,
     Options,
     PhaseStep,
+    Playback,
     Preparing,
     RegionInfo,
+    Release,
     RunFinished,
     RunStarted,
     SiteInfo,
@@ -64,12 +77,13 @@ from sentinelops.api.schemas import (
 from sentinelops.detect.features import WindowFeaturizer, to_matrix
 from sentinelops.detect.isolation import IsolationDetector, healthy_windows
 from sentinelops.eval.harness import AGENTS, make_agent
-from sentinelops.policy import Preset, build_policy
+from sentinelops.policy import MaintenanceHold, Preset, build_policy
 from sentinelops.scenarios import FAMILIES, Scenario, generate
-from sentinelops.scenarios.families import DEFAULT_HORIZON
+from sentinelops.scenarios.families import DEFAULT_HORIZON, PATH_LOSS_SEVERITY_RANGE
 from sentinelops.sim.env import DnsEnv
+from sentinelops.sim.faults import Fault, FaultKind
 from sentinelops.sim.telemetry import Observation, SiteTelemetry
-from sentinelops.sim.topology import SiteId, Topology, default_topology
+from sentinelops.sim.topology import ServerId, SiteId, Topology, default_topology
 
 VISIBLE_EVENTS = frozenset({"action", "probe_started", "probe_result"})
 """Event-log entries an operator could see; fault events are ground truth."""
@@ -82,6 +96,50 @@ DEFAULT_PRESET = Preset.FULL_AUTONOMY.value
 
 MIN_SHOWN_PROBABILITY = 0.01
 """Hypotheses below this probability are left out of an incident's diagnosis."""
+
+CALM = "calm"
+"""A live-run family with no scheduled faults: the operator injects them."""
+
+CHAOS_SEVERITY = 0.8
+"""Severity of an injected fault (path loss: the top of its scenario range)."""
+
+CHAOS_DURATION = 400
+"""Ticks an injected path loss, flood or surge lasts; other faults last until fixed."""
+
+_SERVER_KINDS = (FaultKind.CRASH, FaultKind.EXHAUSTION, FaultKind.HARDWARE)
+_SITE_KINDS = (FaultKind.PATH_LOSS, FaultKind.SITE_OUTAGE)
+_TIMED_KINDS = frozenset({FaultKind.PATH_LOSS, FaultKind.FLOOD, FaultKind.BENIGN_SURGE})
+
+_CONSOLE_MESSAGE: TypeAdapter[ConsoleMessage] = TypeAdapter(ConsoleMessage)
+
+
+def chaos_kinds(topology: Topology) -> list[ChaosKind]:
+    """Every fault kind the operator can inject, with its valid targets."""
+    kinds = []
+    for kind in FaultKind:
+        if kind in _SERVER_KINDS:
+            kinds.append(
+                ChaosKind(kind=kind, target_type="server", targets=sorted(topology.servers))
+            )
+        elif kind in _SITE_KINDS:
+            kinds.append(ChaosKind(kind=kind, target_type="site", targets=sorted(topology.sites)))
+        else:
+            kinds.append(
+                ChaosKind(kind=kind, target_type="region", targets=sorted(topology.regions))
+            )
+    return kinds
+
+
+def chaos_fault(kind: str, target: str, onset: int) -> Fault:
+    """The fault an operator's injection adds: fixed severity, timed kinds last a while.
+
+    Raises:
+        ValueError: If ``kind`` is unknown.
+    """
+    fault_kind = FaultKind(kind)
+    severity = PATH_LOSS_SEVERITY_RANGE[1] if fault_kind == FaultKind.PATH_LOSS else CHAOS_SEVERITY
+    duration = CHAOS_DURATION if fault_kind in _TIMED_KINDS else None
+    return Fault(fault_kind, target, onset, duration, severity)
 
 
 def _fail_ratio(telemetry: SiteTelemetry) -> float | None:
@@ -151,7 +209,12 @@ class LiveRun:
             ValueError: If ``agent`` or ``preset`` is unknown.
         """
         self.scenario = scenario
+        self.topology = topology
         self.preset = Preset(preset).value
+        self.paused = False
+        self.speed = 20.0
+        self.holds: dict[SiteId, HoldView] = {}
+        self.chaos: list[ChaosView] = []
         policy = build_policy(self.preset, topology=topology)
         self.env = DnsEnv(
             topology, scenario.faults, scenario.horizon, seed=scenario.seed, policy=policy
@@ -188,7 +251,86 @@ class LiveRun:
             events=self._new_events(),
             incidents=[incident_view(r) for r in getattr(self.agent, "incidents", ())],
             approvals=self._approvals(),
+            holds=list(self.holds.values()),
+            chaos=list(self.chaos),
         )
+
+    def hold(self, site: str, reason: str) -> None:
+        """Put ``site`` on maintenance hold from the next tick: nothing may act on it.
+
+        Approval requests already waiting for an action on the site are
+        rejected, so a click on an old request cannot get around the hold.
+
+        Raises:
+            ValueError: If ``site`` is not a site of the network.
+        """
+        if site not in self.topology.sites:
+            raise ValueError(f"unknown site {site!r}")
+        sid = SiteId(site)
+        self.holds[sid] = HoldView(site=site, reason=reason.strip(), since=max(self.env.tick, 0))
+        self._apply_policy()
+        for request in self.env.approvals.pending():
+            target = request.action.target
+            owner = (
+                target if target in self.topology.sites else self.topology.site_of(ServerId(target))
+            )
+            if owner == sid:
+                self.env.approvals.reject(request.request_id, max(self.env.tick, 0))
+
+    def release(self, site: str) -> None:
+        """Lift ``site``'s maintenance hold.
+
+        Raises:
+            ValueError: If the site is not on hold.
+        """
+        if self.holds.pop(SiteId(site), None) is None:
+            raise ValueError(f"{site!r} is not on hold")
+        self._apply_policy()
+
+    def inject(self, kind: str, target: str) -> ChaosView:
+        """Inject a fault that starts at the next tick (see :func:`chaos_fault`).
+
+        Raises:
+            ValueError: If the kind or target is invalid, or the run is over.
+        """
+        fault = chaos_fault(kind, target, self.env.tick + 1)
+        self.env.inject(fault)
+        view = ChaosView(kind=fault.kind, target=fault.target, onset=fault.onset)
+        self.chaos.append(view)
+        return view
+
+    def _apply_policy(self) -> None:
+        holds = [MaintenanceHold(h.site, reason=h.reason) for h in self.holds.values()]
+        policy = build_policy(self.preset, holds=holds, topology=self.topology)
+        self.env.policy = policy
+        if isinstance(self.agent, PolicyAware):
+            self.agent.use_policy(policy)
+
+    def apply(self, message: ConsoleMessage) -> Notice | Playback | None:
+        """Apply one console message between ticks.
+
+        Returns:
+            What to tell the console: the new playback state, a notice if the
+            request could not be applied, or nothing.
+        """
+        try:
+            if isinstance(message, Decision):
+                self.decide(message.request_id, message.approve)
+            elif isinstance(message, Hold):
+                self.hold(message.site, message.reason)
+            elif isinstance(message, Release):
+                self.release(message.site)
+            elif isinstance(message, Inject):
+                self.inject(message.kind, message.target)
+            else:
+                if message.paused is not None:
+                    self.paused = message.paused
+                if message.speed is not None:
+                    self.speed = message.speed
+                return Playback(paused=self.paused, speed=self.speed)
+        except ValueError as error:
+            return Notice(message=str(error))
+        return None
 
     def decide(self, request_id: int, approve: bool) -> bool:
         """Answer an approval request now; the environment acts on it at the next step.
@@ -272,8 +414,8 @@ class LiveRun:
 
 def _check_run(family: str, agent: str, preset: str, speed: float) -> str | None:
     """Why a live run cannot start with these parameters, or ``None`` if it can."""
-    if family not in FAMILIES:
-        return f"unknown family {family!r}; expected one of {list(FAMILIES)}"
+    if family != CALM and family not in FAMILIES:
+        return f"unknown family {family!r}; expected one of {[CALM, *FAMILIES]}"
     if agent not in AGENTS:
         return f"unknown agent {agent!r}; expected one of {list(AGENTS)}"
     presets = [p.value for p in Preset]
@@ -284,15 +426,15 @@ def _check_run(family: str, agent: str, preset: str, speed: float) -> str | None
     return None
 
 
-async def _listen(websocket: WebSocket, decisions: asyncio.Queue[Decision]) -> None:
-    """Queue every decision the console sends; ignore anything else."""
+async def _listen(websocket: WebSocket, inbox: asyncio.Queue[ConsoleMessage]) -> None:
+    """Queue every valid message the console sends; ignore anything else."""
     try:
         while True:
             text = await websocket.receive_text()
             try:
-                decisions.put_nowait(Decision.model_validate_json(text))
+                inbox.put_nowait(_CONSOLE_MESSAGE.validate_json(text))
             except ValidationError:
-                continue  # not a decision: nothing else is accepted from the console
+                continue  # not a console message: ignored
     except (WebSocketDisconnect, RuntimeError):
         return  # closed; the sending side notices on its own
 
@@ -305,6 +447,7 @@ def create_app(
     static_dir: Path | None = None,
     models: SentinelModels | None = None,
     fit_models_at_startup: bool = False,
+    runs_dir: Path | None = None,
 ) -> FastAPI:
     """Build the API.
 
@@ -321,12 +464,15 @@ def create_app(
         fit_models_at_startup: Start fitting the default models as soon as
             the server starts (``sentinelops serve`` does, so the first run
             doesn't wait).
+        runs_dir: Where ``sentinelops experiment`` saved its runs, for the
+            evaluation view; ``None`` shows no results.
     """
     topo = topology or default_topology()
     detectors: dict[str, IsolationDetector] = {}
     if detector is not None:
         detectors["detector"] = detector
     fits: dict[str, asyncio.Future[SentinelModels]] = {}
+    comparisons: dict[tuple[str, int], list[dict[str, object]]] = {}
 
     def start_fit() -> asyncio.Future[SentinelModels]:
         """Fit the default models in a worker thread (once per server)."""
@@ -368,12 +514,38 @@ def create_app(
     def options() -> Options:
         """Scenario families and agents a live run can use."""
         return Options(
-            families=list(FAMILIES),
+            families=[CALM, *FAMILIES],
             agents=list(AGENTS),
             presets=[p.value for p in Preset],
             horizon=DEFAULT_HORIZON,
             alert_threshold=threshold,
+            chaos=chaos_kinds(topo),
         )
+
+    @app.get("/api/evaluation")
+    def evaluation() -> Evaluation:
+        """The saved experiments' paired comparisons (ground truth, runs already over)."""
+        if runs_dir is None:
+            return Evaluation(source="", sections=[], presets=[])
+        return evaluation_summary(runs_dir)
+
+    @app.get("/api/compare")
+    async def compare(family: str, seed: int) -> list[dict[str, object]]:
+        """Replay one scenario with no agent, the rules and SentinelOps; their incident windows.
+
+        After-the-fact ground truth for the replay view; cached per scenario.
+        """
+        if family not in FAMILIES:
+            raise HTTPException(422, f"unknown family {family!r}; expected one of {list(FAMILIES)}")
+        key = (family, seed)
+        if key not in comparisons:
+            try:
+                scenario = generate(family, seed, topo)
+            except ValueError as error:
+                raise HTTPException(422, str(error)) from error
+            fitted = models if models is not None else await asyncio.shield(start_fit())
+            comparisons[key] = await asyncio.to_thread(compare_agents, scenario, topo, fitted)
+        return comparisons[key]
 
     @app.websocket("/ws/live")
     async def live(
@@ -386,22 +558,27 @@ def create_app(
     ) -> None:
         """Play a scenario: ``run_started``, one ``tick`` per tick, ``run_finished``.
 
-        The console may send :class:`Decision` messages at any time; each is
-        applied before the next tick is simulated.
+        The console may send :data:`ConsoleMessage` values at any time; each
+        is applied before the next tick is simulated. While paused, no tick is
+        simulated but messages are still applied.
         """
         await websocket.accept()
         problem = _check_run(family, agent, preset, speed)
         if problem is None:
             try:
-                scenario = generate(family, seed, topo)
+                scenario = (
+                    Scenario(CALM, seed, DEFAULT_HORIZON, ())
+                    if family == CALM
+                    else generate(family, seed, topo)
+                )
             except ValueError as error:
                 problem = str(error)
         if problem is not None:
             await websocket.send_text(ErrorMessage(message=problem).model_dump_json())
             await websocket.close(code=1008)
             return
-        decisions: asyncio.Queue[Decision] = asyncio.Queue()
-        listener = asyncio.create_task(_listen(websocket, decisions))
+        inbox: asyncio.Queue[ConsoleMessage] = asyncio.Queue()
+        listener = asyncio.create_task(_listen(websocket, inbox))
         try:
             fitted = models
             if agent == "sentinel" and fitted is None:
@@ -428,13 +605,27 @@ def create_app(
                 alert_threshold=threshold,
             )
             await websocket.send_text(started.model_dump_json())
+            run.speed = speed
+
+            async def apply(message: ConsoleMessage) -> None:
+                reply = run.apply(message)
+                if reply is not None:
+                    await websocket.send_text(reply.model_dump_json())
+
             while not run.done:
-                while not decisions.empty():
-                    decision = decisions.get_nowait()
-                    run.decide(decision.request_id, decision.approve)
+                while not inbox.empty():
+                    await apply(inbox.get_nowait())
+                if run.paused:  # nothing to simulate until the console says something
+                    message = asyncio.ensure_future(inbox.get())
+                    await asyncio.wait({message, listener}, return_when=asyncio.FIRST_COMPLETED)
+                    if not message.done():  # the console left while paused
+                        message.cancel()
+                        return
+                    await apply(message.result())
+                    continue
                 frame = await asyncio.to_thread(run.step)
                 await websocket.send_text(frame.model_dump_json())
-                await asyncio.sleep(1 / speed)
+                await asyncio.sleep(1 / run.speed)
             await websocket.send_text(run.finished().model_dump_json())
             await websocket.close()
         except WebSocketDisconnect:

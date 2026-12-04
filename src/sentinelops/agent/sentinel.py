@@ -58,7 +58,8 @@ from sentinelops.plan.ranking import (
     RankingConfig,
     plan_incidents,
 )
-from sentinelops.policy.rules import RuleSet
+from sentinelops.policy.presets import HOLD_PREFIX
+from sentinelops.policy.rules import Decision, RuleSet
 from sentinelops.scenarios import FAMILIES, generate
 from sentinelops.sim.actions import (
     ROUTING_CONVERGENCE_TICKS,
@@ -685,7 +686,7 @@ class SentinelAgent:
         )
         by_site = {plan.incident.site: plan for plan in plans}
         for record in due:
-            self._choose(record, by_site[record.site], obs.tick, requests)
+            self._choose(record, by_site[record.site], obs, requests)
 
     def _refresh_belief(self, record: IncidentRecord, tick: int) -> None:
         """Update a planning incident's diagnosis from the site's latest windows.
@@ -711,9 +712,10 @@ class SentinelAgent:
         self,
         record: IncidentRecord,
         plan: IncidentPlan,
-        tick: int,
+        obs: Observation,
         requests: list[Action | ProbeRequest],
     ) -> None:
+        tick = obs.tick
         withdrawn = record.phase == IncidentPhase.RESTORING
         # A fix must beat waiting (score 0) and, for a withdrawn site, also
         # bringing it back as it is (the agent restores it soon either way).
@@ -748,8 +750,25 @@ class SentinelAgent:
             )
             return
         record.wait_until = tick + self.config.replan_ticks
-        if record.history[-1].reason != "waiting is best":
-            record.move(tick, IncidentPhase.PLANNING, "waiting is best")
+        hold = self._hold_on(record.site, obs)
+        reason = "waiting is best" if hold is None else f"not acting: {hold}"
+        if record.history[-1].reason != reason:
+            record.move(tick, IncidentPhase.PLANNING, reason)
+
+    def _hold_on(self, site: SiteId, obs: Observation) -> str | None:
+        """The maintenance hold that keeps the agent's hands off ``site``, if any.
+
+        A hold blocks every action on the site, so the incident is diagnosed
+        but nothing is done; the incident says which hold, so the operator
+        sees why.
+        """
+        if self.policy is None:
+            return None
+        probe = Action(ActionKind.WITHDRAW, site)
+        decision, rule = self.policy.explain(probe, obs.calendar.weekday, obs.calendar.hour)
+        if decision != Decision.BLOCK or rule is None or not rule.name.startswith(HOLD_PREFIX):
+            return None
+        return rule.name
 
     def _start_restore(
         self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]

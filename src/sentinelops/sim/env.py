@@ -360,6 +360,34 @@ class DnsEnv:
                 raise TypeError(f"expected an Action or ProbeRequest, got {request!r}")
         return self._advance(requests)
 
+    def inject(self, fault: Fault) -> int:
+        """Add a fault to the run while it plays (an operator's chaos injection).
+
+        The fault joins the run's faults (and its ground truth) and takes effect
+        from its onset like any scheduled fault, so a run with injections stays
+        reproducible: the same faults injected at the same ticks give the same
+        run. A later :meth:`reset` keeps it.
+
+        Args:
+            fault: The fault to add; its onset must be after the current tick.
+
+        Returns:
+            The fault's index in :attr:`faults` (as in its ``fault_*`` events).
+
+        Raises:
+            ValueError: If the fault does not fit the topology, or its onset is
+                not after the current tick or not before the horizon.
+        """
+        validate_fault(fault, self.topology)
+        if not self._tick < fault.onset < self.horizon:
+            raise ValueError(
+                f"an injected fault must start after tick {self._tick} and before "
+                f"{self.horizon}, got onset {fault.onset}"
+            )
+        self.faults = (*self.faults, fault)
+        self.truth.faults = self.faults
+        return len(self.faults) - 1
+
     # ------------------------------------------------------------------ internals
 
     def _init_state(self) -> None:
