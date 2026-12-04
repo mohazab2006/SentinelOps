@@ -130,13 +130,36 @@ SentinelOps agent opens (diagnosis, chosen action, timeline, and the engineer
 handoff if it escalates), and the Approvals panel shows every action the
 preset holds for a person, with Approve and Reject.
 
+While a run plays, the Operator panel lets you:
+
+- **Inject chaos**: pick a fault (crash, exhaustion, hardware, path loss, site
+  outage, flood or benign surge) and its target; it starts at the next tick.
+  The `calm` scenario has no scheduled faults, so every incident is one you
+  injected.
+- **Put a site on maintenance hold**: the agent may still detect and diagnose a
+  fault there but must not act on it, and its incident says which hold stops
+  it. Release the hold and it carries on.
+- **Pause, resume or change speed.**
+
+Every tick is kept, so the timeline under the globe replays the run: drag it,
+press play, or click a marker (an injected fault, a hold, an opened incident, a
+finished action) to jump there. Click a site on the globe or in the table for
+its readings over the last 300 ticks, the agent's diagnosis and reasoning, and
+its probes and actions, all at the replayed tick.
+
+The **Evaluation** view replays the current scenario with no agent, the rule
+baseline and SentinelOps and draws their failure rates over the same incident
+window, and shows the saved results of `sentinelops experiment` (`serve
+--results DIR`, default `results/tune`).
+
 ```bash
 cd web && npm ci && npm run build && cd ..   # build the console once (Node 22)
 uv run sentinelops serve                     # then open http://127.0.0.1:8000
 ```
 
-`serve` fits the agent's models in the background when it starts (about
-90 s); a SentinelOps run started before that says so and waits.
+`serve` fits the agent's models in the background when it starts (a few
+minutes, depending on the machine); a SentinelOps run started before that says
+so and waits.
 
 For frontend work, run `uv run sentinelops serve` and `npm run dev` in `web/`
 together; Vite proxies `/api` and `/ws` to the server.

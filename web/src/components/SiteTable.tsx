@@ -40,6 +40,10 @@ export function SiteTable() {
   const topology = useConsole((s) => s.topology);
   const sites = useConsole((s) => s.sites);
   const threshold = useConsole((s) => s.options?.alert_threshold ?? 0.55);
+  const selected = useConsole((s) => s.selected);
+  const select = useConsole((s) => s.select);
+  const holds = useConsole((s) => s.holds);
+  const held = new Set(holds.map((h) => h.site));
   const rows = [...(topology?.sites ?? [])].sort(
     (a, b) =>
       RANK[sites[a.id]?.status ?? "warmup"] - RANK[sites[b.id]?.status ?? "warmup"] ||
@@ -63,7 +67,11 @@ export function SiteTable() {
           const status = state?.status;
           const pulsing = status === "alert" || status === "watch";
           return (
-            <tr key={site.id}>
+            <tr
+              key={site.id}
+              onClick={() => select(selected === site.id ? null : site.id)}
+              className={`cursor-pointer transition-colors hover:bg-zinc-900/70 ${selected === site.id ? "bg-zinc-900" : ""}`}
+            >
               <td className="py-2">
                 <div className="flex items-center gap-2.5">
                   <span
@@ -75,6 +83,7 @@ export function SiteTable() {
                     <div className="text-[11px] text-zinc-500">
                       {status ? STATUS_LABEL[status] : site.id}
                       {state && !state.announced ? " · withdrawn" : ""}
+                      {held.has(site.id) ? " · on hold" : ""}
                     </div>
                   </div>
                 </div>

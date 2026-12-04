@@ -64,6 +64,7 @@ export function Globe() {
   const { width, height } = useSize(container);
   const topology = useConsole((s) => s.topology);
   const sites = useConsole((s) => s.sites);
+  const select = useConsole((s) => s.select);
 
   const material = useMemo(
     () => new MeshPhongMaterial({ color: "#18181b", emissive: "#09090b", shininess: 4 }),
@@ -72,7 +73,8 @@ export function Globe() {
   useEffect(() => () => material.dispose(), [material]);
 
   const points: SitePoint[] = useMemo(
-    () => (topology?.sites ?? []).map((site) => ({ ...site, status: sites[site.id]?.status ?? null })),
+    () =>
+      (topology?.sites ?? []).map((site) => ({ ...site, status: sites[site.id]?.status ?? null })),
     [topology, sites],
   );
   const alerts = useMemo(() => points.filter((p) => p.status === "alert"), [points]);
@@ -112,7 +114,8 @@ export function Globe() {
           pointAltitude={(p) => ((p as SitePoint).status === "alert" ? 0.09 : 0.03)}
           pointRadius={0.55}
           pointsTransitionDuration={300}
-          pointLabel={(p) => (p as SitePoint).name}
+          pointLabel={(p) => `${(p as SitePoint).name}: click for details`}
+          onPointClick={(p) => select((p as SitePoint).id)}
           htmlElementsData={flagged}
           htmlLat="lat"
           htmlLng="lon"

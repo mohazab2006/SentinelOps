@@ -13,7 +13,7 @@ Task IDs are prefixed by owner: **M** = Mohamed Azab, **Y** = Yassin Koubeisy.
 | [M1 — Simulator and baseline](#m1--simulator-and-baseline) | Nov 9 – Nov 15 | 🟢 Complete |
 | [M2 — Learned models](#m2--learned-models) | Nov 16 – Nov 22 | 🟢 Complete |
 | [M3 — Decision-making agent](#m3--decision-making-agent) | Nov 23 – Nov 29 | 🟢 Complete |
-| [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | 🟡 In progress (6/8) |
+| [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | 🟡 In progress (7/8) |
 | [M5 — Release](#m5--release) | Dec 5 – Dec 11 | ⚪ Planned |
 
 Key dates: feature freeze **Dec 4** · live demonstration **Dec 7 – 11** ·
@@ -76,18 +76,16 @@ report from held-out seeds.
 - [x] ~~Y4.2 Autonomy-preset comparison experiment ([#28](https://github.com/mohazab2006/SentinelOps/issues/28))~~ — Yassin · Dec 2
 - [x] ~~M4.3 Report figures ([#29](https://github.com/mohazab2006/SentinelOps/issues/29))~~ — Mohamed · Dec 3
 - [x] ~~Y4.3 Incident report data (before/after series) ([#30](https://github.com/mohazab2006/SentinelOps/issues/30))~~ — Yassin · Dec 3
-- [ ] M4.4 Chaos injection, replay and evaluation views in the console ([#31](https://github.com/mohazab2006/SentinelOps/issues/31)) — Mohamed
-- [ ] Y4.4 Report draft: background and related work ([#32](https://github.com/mohazab2006/SentinelOps/issues/32)) — Yassin
+- [x] ~~M4.4 Chaos injection, maintenance holds, replay and evaluation views in the console ([#31](https://github.com/mohazab2006/SentinelOps/issues/31))~~ — Mohamed · Dec 4
+- [ ] M4.5 Console polish for the demonstration ([#37](https://github.com/mohazab2006/SentinelOps/issues/37)) — Mohamed
 
 ## M5 — Release
 
 *Exit criterion:* a fresh clone runs the demo and experiments with one command
-each; the report is submitted.
+each.
 
-- [ ] M5.1 Documentation and quickstart ([#33](https://github.com/mohazab2006/SentinelOps/issues/33)) — Mohamed
-- [ ] Y5.1 Fresh-clone reproducibility check ([#34](https://github.com/mohazab2006/SentinelOps/issues/34)) — Yassin
-- [ ] M5.2 Report methods and results; demo preparation ([#35](https://github.com/mohazab2006/SentinelOps/issues/35)) — Mohamed
-- [ ] Y5.2 Report introduction, limitations and contributions; demo preparation ([#36](https://github.com/mohazab2006/SentinelOps/issues/36)) — Yassin
+- [ ] M5.1 Fresh-clone reproducibility check ([#34](https://github.com/mohazab2006/SentinelOps/issues/34)) — Mohamed
+- [ ] Y5.1 Documentation and quickstart ([#33](https://github.com/mohazab2006/SentinelOps/issues/33)) — Yassin
 
 ---
 

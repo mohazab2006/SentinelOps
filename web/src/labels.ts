@@ -1,6 +1,7 @@
 // Display names for the identifiers the API sends (families, agents, presets, phases).
 
 const LABELS: Record<string, string> = {
+  calm: "calm (inject your own faults)",
   path_loss: "path loss",
   site_outage: "site outage",
   benign_surge: "benign surge",

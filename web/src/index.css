@@ -37,3 +37,29 @@ body {
     animation: none;
   }
 }
+
+/* Replay slider: a thin track and a round thumb. */
+.timeline {
+  appearance: none;
+  height: 4px;
+  border-radius: 999px;
+  background: #27272a;
+  accent-color: #e4e4e7;
+  cursor: pointer;
+}
+
+.timeline::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: #fafafa;
+}
+
+.timeline::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #fafafa;
+}

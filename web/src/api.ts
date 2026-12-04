@@ -22,12 +22,20 @@ export interface TopologyInfo {
   regions: RegionInfo[];
 }
 
+export interface ChaosKind {
+  kind: string;
+  target_type: "server" | "site" | "region";
+  targets: string[];
+}
+
 export interface Options {
   families: string[];
   agents: string[];
   presets: string[];
   horizon: number;
   alert_threshold: number;
+  chaos: ChaosKind[];
+  max_reason_length: number;
 }
 
 export interface SiteState {
@@ -95,6 +103,18 @@ export interface RunStarted {
   alert_threshold: number;
 }
 
+export interface HoldView {
+  site: string;
+  reason: string;
+  since: number;
+}
+
+export interface ChaosView {
+  kind: string;
+  target: string;
+  onset: number;
+}
+
 export interface TickFrame {
   type: "tick";
   tick: number;
@@ -102,6 +122,20 @@ export interface TickFrame {
   events: EventRecord[];
   incidents: IncidentView[];
   approvals: ApprovalView[];
+  holds: HoldView[];
+  chaos: ChaosView[];
+}
+
+export interface Notice {
+  type: "notice";
+  message: string;
+}
+
+/** Sent to pause, resume or change speed; the server echoes the state it applied. */
+export interface Playback {
+  type: "playback";
+  paused?: boolean | null;
+  speed?: number | null;
 }
 
 export interface Preparing {
@@ -120,13 +154,50 @@ export interface ErrorMessage {
   message: string;
 }
 
-export type LiveMessage = Preparing | RunStarted | TickFrame | RunFinished | ErrorMessage;
+export type LiveMessage =
+  Preparing | RunStarted | TickFrame | RunFinished | ErrorMessage | Notice | Playback;
 
-/** The one message the console sends: the operator's answer to an approval request. */
-export interface Decision {
-  type: "decide";
-  request_id: number;
-  approve: boolean;
+/** What the console sends during a run; each is applied before the next tick. */
+export type ConsoleMessage =
+  | { type: "decide"; request_id: number; approve: boolean }
+  | { type: "hold"; site: string; reason: string }
+  | { type: "release"; site: string }
+  | { type: "inject"; kind: string; target: string }
+  | Playback;
+
+/** One agent's incident window from `/api/compare` (ground truth, after the fact). */
+export interface IncidentSeries {
+  family: string;
+  seed: number;
+  agent: string;
+  site: string;
+  start: number;
+  end: number;
+  ticks: number[];
+  failure_rate: (number | null)[];
+  markers: { tick: number; kind: string; label: string }[];
+  phases: Record<"before" | "during" | "after", number | null>;
+  recovered: number | null;
+}
+
+export interface EvaluationRow {
+  label: string;
+  candidate: string;
+  baseline: string;
+  n: number;
+  candidate_mean: number;
+  baseline_mean: number;
+  difference: number;
+  low: number;
+  high: number;
+  better: number;
+  worse: number;
+}
+
+export interface Evaluation {
+  source: string;
+  sections: { name: string; title: string; rows: EvaluationRow[] }[];
+  presets: { preset: string; agent: string; failure_share: number; approvals: number }[];
 }
 
 export interface RunRequest {

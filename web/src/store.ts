@@ -4,8 +4,10 @@ import {
   fetchJson,
   liveUrl,
   type ApprovalView,
-  type Decision,
+  type ChaosView,
+  type ConsoleMessage,
   type EventRecord,
+  type HoldView,
   type IncidentView,
   type LiveMessage,
   type Options,
@@ -13,32 +15,44 @@ import {
   type RunRequest,
   type RunStarted,
   type SiteState,
+  type TickFrame,
   type TopologyInfo,
 } from "./api";
 
 /** Where the live run stands. */
-export type Phase =
-  | "loading"
-  | "idle"
-  | "connecting"
-  | "preparing"
-  | "live"
-  | "finished"
-  | "error";
+export type Phase = "loading" | "idle" | "connecting" | "preparing" | "live" | "finished" | "error";
+
+/** Which main view fills the screen. */
+export type View = "operations" | "evaluation";
 
 const EVENT_HISTORY = 40;
 
-interface ConsoleState {
-  phase: Phase;
-  error: string | null;
-  topology: TopologyInfo | null;
-  options: Options | null;
-  run: RunStarted | null;
+/** What the panels draw: one tick of the run, live or replayed. */
+interface Shown {
   tick: number;
   sites: Record<string, SiteState>;
   events: EventRecord[];
   incidents: IncidentView[];
   approvals: ApprovalView[];
+  holds: HoldView[];
+  chaos: ChaosView[];
+}
+
+interface ConsoleState extends Shown {
+  phase: Phase;
+  view: View;
+  error: string | null;
+  topology: TopologyInfo | null;
+  options: Options | null;
+  run: RunStarted | null;
+  /** Every frame of the run so far, in order: replay plays these back. */
+  frames: TickFrame[];
+  /** Index of the replayed frame, or `null` to follow the run live. */
+  cursor: number | null;
+  /** The site whose detail panel is open. */
+  selected: string | null;
+  paused: boolean;
+  speed: number;
   /** Requests the operator has answered that the server hasn't reported back on yet. */
   answered: number[];
   notice: string | null;
@@ -47,114 +61,193 @@ interface ConsoleState {
   start: (request: RunRequest) => void;
   stop: () => void;
   decide: (requestId: number, approve: boolean) => void;
+  hold: (site: string, reason: string) => void;
+  release: (site: string) => void;
+  inject: (kind: string, target: string) => void;
+  setPaused: (paused: boolean) => void;
+  setSpeed: (speed: number) => void;
+  /** Replay frame `index`, or follow the run live again with `null`. */
+  seek: (index: number | null) => void;
+  select: (site: string | null) => void;
+  setView: (view: View) => void;
 }
 
-const RUN_RESET = {
-  run: null,
+const EMPTY: Shown = {
   tick: -1,
   sites: {},
   events: [],
   incidents: [],
   approvals: [],
+  holds: [],
+  chaos: [],
+};
+
+const RUN_RESET = {
+  ...EMPTY,
+  run: null,
+  frames: [],
+  cursor: null,
+  paused: false,
   answered: [],
   notice: null,
   result: null,
 } satisfies Partial<ConsoleState>;
 
+/** The panels' view of frame `index`: its state and the latest events up to it. */
+export function shownAt(frames: TickFrame[], index: number): Shown {
+  const frame = frames[index];
+  if (!frame) return EMPTY;
+  const events: EventRecord[] = [];
+  for (let i = index; i >= 0 && events.length < EVENT_HISTORY; i--) {
+    for (let j = frames[i].events.length - 1; j >= 0 && events.length < EVENT_HISTORY; j--) {
+      events.push(frames[i].events[j]);
+    }
+  }
+  return {
+    tick: frame.tick,
+    sites: frame.sites,
+    events,
+    incidents: frame.incidents,
+    approvals: frame.approvals,
+    holds: frame.holds,
+    chaos: frame.chaos,
+  };
+}
+
 let socket: WebSocket | null = null;
 
-export const useConsole = create<ConsoleState>()((set, get) => ({
-  phase: "loading",
-  error: null,
-  topology: null,
-  options: null,
-  run: null,
-  tick: -1,
-  sites: {},
-  events: [],
-  incidents: [],
-  approvals: [],
-  answered: [],
-  notice: null,
-  result: null,
+export const useConsole = create<ConsoleState>()((set, get) => {
+  const send = (message: ConsoleMessage): boolean => {
+    if (socket?.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(message));
+    return true;
+  };
 
-  load: async () => {
-    try {
-      const [topology, options] = await Promise.all([
-        fetchJson<TopologyInfo>("/api/topology"),
-        fetchJson<Options>("/api/options"),
-      ]);
-      set({ topology, options, phase: "idle", error: null });
-    } catch (error) {
-      set({
-        phase: "error",
-        error: `Cannot reach the console API (${String(error)}). Is \`sentinelops serve\` running?`,
-      });
-    }
-  },
+  return {
+    ...RUN_RESET,
+    phase: "loading",
+    view: "operations",
+    error: null,
+    topology: null,
+    options: null,
+    selected: null,
+    speed: 20,
 
-  start: (request) => {
-    get().stop();
-    set({ phase: "connecting", error: null, ...RUN_RESET });
-    const ws = new WebSocket(liveUrl(request));
-    socket = ws;
-    ws.onmessage = (raw) => {
-      if (socket !== ws) return; // a newer run replaced this one
-      const message = JSON.parse(raw.data as string) as LiveMessage;
-      switch (message.type) {
-        case "preparing":
-          set({ phase: "preparing", notice: message.message });
-          break;
-        case "run_started":
-          set({ phase: "live", run: message, notice: null });
-          break;
-        case "tick":
-          set((state) => {
-            const waiting = new Set(message.approvals.map((a) => a.request_id));
-            return {
-              tick: message.tick,
-              sites: message.sites,
-              events: message.events.length
-                ? [...message.events.reverse(), ...state.events].slice(0, EVENT_HISTORY)
-                : state.events,
-              incidents: message.incidents,
-              approvals: message.approvals,
-              // Keep an answer greyed out until the server stops listing it as waiting.
-              answered: state.answered.filter((id) => waiting.has(id)),
-            };
-          });
-          break;
-        case "run_finished":
-          set({ phase: "finished", result: message });
-          break;
-        case "error":
-          set({ phase: "error", error: message.message });
-          break;
+    load: async () => {
+      try {
+        const [topology, options] = await Promise.all([
+          fetchJson<TopologyInfo>("/api/topology"),
+          fetchJson<Options>("/api/options"),
+        ]);
+        set({ topology, options, phase: "idle", error: null });
+      } catch (error) {
+        set({
+          phase: "error",
+          error: `Cannot reach the console API (${String(error)}). Is \`sentinelops serve\` running?`,
+        });
       }
-    };
-    ws.onerror = () => {
-      if (socket === ws) set({ phase: "error", error: "The live connection failed." });
-    };
-    ws.onclose = () => {
-      if (socket !== ws) return;
+    },
+
+    start: (request) => {
+      get().stop();
+      set({ phase: "connecting", error: null, speed: request.speed, ...RUN_RESET });
+      const ws = new WebSocket(liveUrl(request));
+      socket = ws;
+      ws.onmessage = (raw) => {
+        if (socket !== ws) return; // a newer run replaced this one
+        const message = JSON.parse(raw.data as string) as LiveMessage;
+        switch (message.type) {
+          case "preparing":
+            set({ phase: "preparing", notice: message.message });
+            break;
+          case "run_started":
+            set({ phase: "live", run: message, notice: null });
+            break;
+          case "tick":
+            set((state) => {
+              const frames = [...state.frames, message];
+              const waiting = new Set(message.approvals.map((a) => a.request_id));
+              return {
+                frames,
+                // Keep an answer greyed out until the server stops listing it as waiting.
+                answered: state.answered.filter((id) => waiting.has(id)),
+                ...(state.cursor === null ? shownAt(frames, frames.length - 1) : {}),
+              };
+            });
+            break;
+          case "playback":
+            set({ paused: message.paused ?? get().paused, speed: message.speed ?? get().speed });
+            break;
+          case "notice":
+            set({ notice: message.message });
+            break;
+          case "run_finished":
+            set({ phase: "finished", result: message, paused: false });
+            break;
+          case "error":
+            set({ phase: "error", error: message.message });
+            break;
+        }
+      };
+      ws.onerror = () => {
+        if (socket === ws) set({ phase: "error", error: "The live connection failed." });
+      };
+      ws.onclose = () => {
+        if (socket !== ws) return;
+        socket = null;
+        if (["live", "connecting", "preparing"].includes(get().phase)) {
+          set({ phase: "error", error: "The server closed the live run early." });
+        }
+      };
+    },
+
+    stop: () => {
+      const ws = socket;
       socket = null;
-      if (["live", "connecting", "preparing"].includes(get().phase)) {
-        set({ phase: "error", error: "The server closed the live run early." });
+      ws?.close();
+      if (["live", "connecting", "preparing"].includes(get().phase)) set({ phase: "idle" });
+    },
+
+    decide: (requestId, approve) => {
+      if (get().cursor !== null || get().answered.includes(requestId)) return;
+      if (send({ type: "decide", request_id: requestId, approve })) {
+        set((state) => ({ answered: [...state.answered, requestId] }));
       }
-    };
-  },
+    },
 
-  stop: () => {
-    const ws = socket;
-    socket = null;
-    ws?.close();
-    if (["live", "connecting", "preparing"].includes(get().phase)) set({ phase: "idle" });
-  },
+    hold: (site, reason) => {
+      if (send({ type: "hold", site, reason })) set({ notice: null });
+    },
 
-  decide: (requestId, approve) => {
-    if (socket?.readyState !== WebSocket.OPEN || get().answered.includes(requestId)) return;
-    const decision: Decision = { type: "decide", request_id: requestId, approve };
-    socket.send(JSON.stringify(decision));
-    set((state) => ({ answered: [...state.answered, requestId] }));
-  },
-}));
+    release: (site) => {
+      send({ type: "release", site });
+    },
+
+    inject: (kind, target) => {
+      if (send({ type: "inject", kind, target })) set({ notice: null, cursor: null });
+    },
+
+    setPaused: (paused) => {
+      send({ type: "playback", paused });
+    },
+
+    setSpeed: (speed) => {
+      if (!send({ type: "playback", speed })) set({ speed });
+    },
+
+    seek: (index) => {
+      const { frames } = get();
+      if (index === null || index >= frames.length - 1) {
+        // Back to live (or the last frame of a finished run).
+        set({ cursor: null, ...shownAt(frames, frames.length - 1) });
+      } else {
+        const clamped = Math.max(0, index);
+        set({ cursor: clamped, ...shownAt(frames, clamped) });
+      }
+    },
+
+    select: (site) => set({ selected: site }),
+
+    setView: (view) => set({ view }),
+  };
+});

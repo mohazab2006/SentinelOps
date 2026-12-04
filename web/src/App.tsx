@@ -1,14 +1,18 @@
-import { Pulse, WarningCircle } from "@phosphor-icons/react";
+import { ChartBar, Globe as GlobeIcon, Pulse, WarningCircle } from "@phosphor-icons/react";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
 import type { Status } from "./api";
 import { ApprovalPanel } from "./components/ApprovalPanel";
 import { EventFeed } from "./components/EventFeed";
+import { EvaluationView } from "./components/EvaluationView";
 import { IncidentPanel } from "./components/IncidentPanel";
+import { OperatorPanel } from "./components/OperatorPanel";
 import { label } from "./labels";
 import { RunControls } from "./components/RunControls";
+import { SitePanel } from "./components/SitePanel";
 import { SiteTable } from "./components/SiteTable";
-import { useConsole, type Phase } from "./store";
+import { Timeline } from "./components/Timeline";
+import { useConsole, type Phase, type View } from "./store";
 import { STATUS_COLOR, STATUS_LABEL } from "./status";
 
 // three.js is most of the bundle: load the globe after the panels are on screen.
@@ -48,27 +52,65 @@ function Section({
   );
 }
 
+const VIEWS: { id: View; name: string; icon: typeof ChartBar }[] = [
+  { id: "operations", name: "Operations", icon: GlobeIcon },
+  { id: "evaluation", name: "Evaluation", icon: ChartBar },
+];
+
+function ViewSwitch() {
+  const view = useConsole((s) => s.view);
+  const setView = useConsole((s) => s.setView);
+  return (
+    <nav className="flex rounded-md border border-zinc-800 p-0.5" aria-label="View">
+      {VIEWS.map(({ id, name, icon: Icon }) => (
+        <button
+          key={id}
+          type="button"
+          onClick={() => setView(id)}
+          aria-current={view === id ? "page" : undefined}
+          className={
+            "inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs transition-colors " +
+            (view === id ? "bg-zinc-800 text-zinc-50" : "text-zinc-400 hover:text-zinc-200")
+          }
+        >
+          <Icon size={14} />
+          {name}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
 function TopBar() {
   const phase = useConsole((s) => s.phase);
   const run = useConsole((s) => s.run);
   const tick = useConsole((s) => s.tick);
+  const paused = useConsole((s) => s.paused);
+  const replaying = useConsole((s) => s.cursor !== null);
   const progress = run ? Math.max(0, (tick + 1) / run.horizon) : 0;
+  const status = replaying ? "Replay" : paused && phase === "live" ? "Paused" : PHASE_LABEL[phase];
   return (
     <header className="relative flex items-center justify-between gap-4 border-b border-zinc-800/80 px-5 py-3">
       <div className="flex items-baseline gap-3">
         <h1 className="text-base font-semibold tracking-tight text-zinc-50">SentinelOps</h1>
         <span className="hidden text-xs text-zinc-500 sm:inline">anycast DNS operations</span>
+        <ViewSwitch />
       </div>
       <div className="flex items-center gap-4 text-xs">
         {run && (
           <span className="hidden font-mono text-zinc-400 md:inline">
-            {label(run.family)} · seed {run.seed} · {label(run.preset)} · tick{" "}
-            {Math.max(tick, 0)}/{run.horizon}
+            {label(run.family)} · seed {run.seed} · {label(run.preset)} · tick {Math.max(tick, 0)}/
+            {run.horizon}
           </span>
         )}
         <span className="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 px-2.5 py-1 text-zinc-300">
-          <Pulse size={14} className={phase === "live" ? "text-emerald-400" : "text-zinc-500"} />
-          {PHASE_LABEL[phase]}
+          <Pulse
+            size={14}
+            className={
+              phase === "live" && !paused && !replaying ? "text-emerald-400" : "text-zinc-500"
+            }
+          />
+          {status}
         </span>
       </div>
       <div
@@ -107,16 +149,19 @@ function GlobeOverlay() {
   else if (alerting) headline = `${alerting} site${alerting > 1 ? "s" : ""} alerting`;
   else headline = "All sites within normal range";
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-3 p-5">
-      <div>
-        <p className="text-sm text-zinc-200">{headline}</p>
-        {result && (
-          <p className="mt-1 font-mono text-xs text-zinc-400">
-            legitimate queries failed: {(result.legit_failure_share * 100).toFixed(2)}%
-          </p>
-        )}
+    <div className="pointer-events-none absolute inset-x-0 bottom-0 space-y-3 p-5">
+      <Timeline />
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <p className="text-sm text-zinc-200">{headline}</p>
+          {result && (
+            <p className="mt-1 font-mono text-xs text-zinc-400">
+              legitimate queries failed: {(result.legit_failure_share * 100).toFixed(2)}%
+            </p>
+          )}
+        </div>
+        <Legend />
       </div>
-      <Legend />
     </div>
   );
 }
@@ -149,39 +194,50 @@ export function App() {
   const load = useConsole((s) => s.load);
   const waiting = useConsole((s) => s.approvals.length);
   const ready = useConsole((s) => s.topology !== null);
+  const view = useConsole((s) => s.view);
   useEffect(() => {
     void load();
   }, [load]);
 
   return (
-    <div className="flex min-h-[100dvh] flex-col">
+    <div className="flex min-h-[100dvh] flex-col lg:h-[100dvh]">
       <TopBar />
-      <main className="grid flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px]">
-        <div className="relative min-h-[420px] overflow-hidden bg-[radial-gradient(ellipse_at_center,#18181b_0%,#09090b_70%)]">
-          {ready && (
-            <Suspense fallback={null}>
-              <Globe />
-            </Suspense>
-          )}
-          <GlobeOverlay />
-        </div>
-        <aside className="border-t border-zinc-800/80 lg:border-t-0 lg:border-l">
-          <ErrorBanner />
-          <Section title="Run">
-            <RunControls />
-          </Section>
-          <Section title="Approvals" count={waiting}>
-            <ApprovalPanel />
-          </Section>
-          <Section title="Incidents">
-            <IncidentPanel />
-          </Section>
-          <Section title="Sites">{ready ? <SiteTable /> : <SkeletonRows />}</Section>
-          <Section title="Agent activity">
-            <EventFeed />
-          </Section>
-        </aside>
-      </main>
+      {view === "evaluation" ? (
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          <EvaluationView />
+        </main>
+      ) : (
+        <main className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px]">
+          <div className="relative min-h-[420px] overflow-hidden bg-[radial-gradient(ellipse_at_center,#18181b_0%,#09090b_70%)]">
+            {ready && (
+              <Suspense fallback={null}>
+                <Globe />
+              </Suspense>
+            )}
+            <GlobeOverlay />
+            <SitePanel />
+          </div>
+          <aside className="border-t border-zinc-800/80 lg:overflow-y-auto lg:border-t-0 lg:border-l">
+            <ErrorBanner />
+            <Section title="Run">
+              <RunControls />
+            </Section>
+            <Section title="Operator">
+              <OperatorPanel />
+            </Section>
+            <Section title="Approvals" count={waiting}>
+              <ApprovalPanel />
+            </Section>
+            <Section title="Incidents">
+              <IncidentPanel />
+            </Section>
+            <Section title="Sites">{ready ? <SiteTable /> : <SkeletonRows />}</Section>
+            <Section title="Agent activity">
+              <EventFeed />
+            </Section>
+          </aside>
+        </main>
+      )}
     </div>
   );
 }

@@ -157,8 +157,8 @@ All code lives in the `sentinelops` package under `src/`.
 | `baselines` | Threshold-rule baseline agent | Yassin |
 | `baselines` (ablations) | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
 | `eval` | Experiment runner, statistics and report figures | Mohamed |
-| `api` | API for the operations console | Mohamed |
-| `web` | Operations console with a live globe of site health | Mohamed |
+| `api` | Console API: live runs, operator controls (holds, chaos, playback), evaluation views | Mohamed |
+| `web` | Operations console: live globe, operator controls, replay and evaluation views | Mohamed |
 
 ## Key interfaces
 
