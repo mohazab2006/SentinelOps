@@ -140,25 +140,28 @@ soon after a fix is not given the same fix again.
 
 ## Module map
 
-All code lives in the `sentinelops` package under `src/`.
+All code lives in the `sentinelops` package under `src/`; `cli.py` is the
+`sentinelops` command line (`run`, `report-detection`, `compare`,
+`experiment`, `serve`).
 
-| Package | Responsibility | Owner |
-|---|---|---|
-| `sim` | Topology, routing, traffic, queues, telemetry, actions, simulation engine | Mohamed |
-| `sim` (faults) | Fault kinds and their effects on the network | Yassin |
-| `scenarios` | Seeded fault scenario families | Yassin |
-| `detect` | Telemetry features and Isolation Forest anomaly detection | Yassin |
-| `diagnose` | Bayesian network diagnosis and probe selection | Mohamed |
-| `plan` | Recovery forecasting and incident prioritisation | Mohamed |
-| `policy` | Autonomy presets, policy rules and approvals | Yassin |
-| `verify` | Recovery checks and gradual restoration with rollback | Yassin |
-| `agent` | The SentinelOps agent that wires the loop together | Mohamed |
-| `agent` (handoff) | Engineer handoff reports | Yassin |
-| `baselines` | Threshold-rule baseline agent | Yassin |
-| `baselines` (ablations) | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
-| `eval` | Experiment runner, statistics and report figures | Mohamed |
-| `api` | Console API: live runs, operator controls (holds, chaos, playback), evaluation views | Mohamed |
-| `web` | Operations console: live globe, operator controls, replay and evaluation views | Mohamed |
+| Package | Modules | Responsibility | Owner |
+|---|---|---|---|
+| `sim` | `topology`, `traffic`, `site`, `telemetry`, `probes`, `actions`, `calendar`, `events`, `env` | Topology, routing, traffic, queues, telemetry, probes, actions, the event log and the simulation engine | Mohamed |
+| `sim` (faults) | `faults` | Fault kinds and their effects on the network | Yassin |
+| `scenarios` | `families`, `stress` | Seeded fault scenario families; stressed copies with noisier or missing readings and an overlapping fault | Yassin |
+| `detect` | `features`, `isolation`, `thresholds` | Telemetry window features, Isolation Forest anomaly detection, alert threshold tuning | Yassin |
+| `diagnose` | `bn`, `inference`, `probing` | Bayesian network diagnosis and probe selection | Mohamed |
+| `plan` | `forecast`, `ranking` | Recovery forecasting and incident prioritisation | Mohamed |
+| `policy` | `rules`, `presets`, `approvals` | Policy rules, autonomy presets and maintenance holds, approvals | Yassin |
+| `verify` | `checklist`, `restore` | Recovery checks and gradual restoration with rollback | Yassin |
+| `agent` | `base`, `incident`, `sentinel` | The agent interface and the SentinelOps agent that wires the loop together | Mohamed |
+| `agent` (handoff) | `handoff` | Engineer handoff reports | Yassin |
+| `baselines` | `rules_agent` | Threshold-rule baseline agent | Yassin |
+| `baselines` (ablations) | `ablations` | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
+| `eval` | `harness`, `splits`, `dataset`, `report`, `runner`, `stats`, `experiments`, `figures` | Experiment harness, train/tune/test splits, labelled data, detection report, parallel runner, statistics, report experiments and figures | Mohamed |
+| `eval` (presets, incidents) | `presets`, `incident_data` | The autonomy-preset experiment; before-and-after incident series for figures and the console | Yassin |
+| `api` | `app`, `schemas`, `evaluation` | Console API: live runs, operator controls (holds, chaos, playback), evaluation views | Mohamed |
+| `web` | `src/` (React, TypeScript) | Operations console: live globe, operator controls, replay and evaluation views | Mohamed |
 
 ## Key interfaces
 
@@ -488,3 +491,54 @@ answers after two minutes (`presets`). An episode shared by two experiments is
 run once. The runs are saved as JSON in `results/SPLIT/runs`, so `--replot`
 redraws the figures (PNG and PDF) and the text tables, which list every number
 a figure shows, without running anything again.
+
+## The operations console
+
+The console is a React and TypeScript page (`web/`) served by
+`sentinelops serve` together with the API (`api/app.py`). The page only draws
+what the server sends; it never computes anything about the simulation.
+
+**Static data over HTTP.** `GET /api/topology` gives the sites and client
+regions with their coordinates for the globe, and `GET /api/options` the
+scenario families, agents, autonomy presets, chaos faults and the alert
+threshold. `GET /api/health` is a liveness check.
+
+**A live run over a WebSocket.** Pressing **Start run** opens
+`/ws/live?family=crash&seed=100&agent=sentinel&preset=balanced`. The server
+plays that scenario tick by tick under the preset's policy and sends:
+
+- `preparing` if the SentinelOps models are still being fitted (once per
+  server start);
+- `run_started` with the family, seed, agent, preset and horizon;
+- one `tick` frame per simulated tick: every site's telemetry with the
+  detector's score and status (a site turns red only after its alert has
+  persisted), the tick's events, the agent's incidents, the approval requests
+  waiting for the operator, the maintenance holds and the injected faults;
+- `notice` in reply to an operator message it could not apply, and
+  `run_finished` at the end (or a single `error`, and the socket closes, if
+  the run's settings are invalid).
+
+The operator's controls travel on the same socket: `decide` answers an
+approval request, `hold` and `release` put a site or one server on
+maintenance hold and take it off, `inject` starts a fault (chaos) at the next
+tick, and `playback` pauses, resumes or changes the speed. The server applies
+every message **between ticks**, before simulating the next one, so a run stays
+deterministic given when each message arrives. A hold becomes a block rule in
+the run's policy (`policy/presets.py`), so the agent still diagnoses the held
+target but the environment stops any action on it, and the incident says
+which hold did.
+
+**Replay.** The page keeps every `tick` frame it has received. Dragging the
+timeline or clicking a marker (an injected fault, a hold, an incident, a
+finished action) shows the frame of that tick in every panel, including the
+site panel's readings, the agent's diagnosis, probes and actions. Replay
+needs nothing from the server; controls used while replaying still act on
+the live run.
+
+**Evaluation view.** `GET /api/compare?family=crash&seed=100` replays one
+scenario with no agent, the rules and SentinelOps, recording each run with
+`eval/incident_data.py`, and returns their before-and-after incident series
+over the same window (computed once per scenario and cached).
+`GET /api/evaluation` reads the runs saved by `sentinelops experiment` and
+returns the paired comparisons the report's figures show. Both use ground
+truth, but only for runs that are already over, so they cannot help an agent.

@@ -2,6 +2,9 @@
 
 **AI-assisted diagnosis and self-healing for a simulated anycast DNS network.**
 
+Status: complete (COMP 3106, Fall 2026). See [ROADMAP.md](ROADMAP.md) for the
+milestone history.
+
 [![CI](https://github.com/mohazab2006/SentinelOps/actions/workflows/ci.yml/badge.svg)](https://github.com/mohazab2006/SentinelOps/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab)
 ![Console: React + TypeScript](https://img.shields.io/badge/console-React%20%2B%20TypeScript-257de0)
@@ -55,8 +58,10 @@ The same commands work in PowerShell on Windows.
 
 `serve` fits the agent's models in the background when it starts (a few
 minutes, depending on the machine); a SentinelOps run started before that says
-so and waits. Pick a scenario, an agent and an autonomy preset, and press
-**Start run**.
+so and waits. The Run panel starts on a crash scenario (seed 100) with the
+SentinelOps agent under the balanced preset: press **Start run** to watch it
+detect, diagnose and restart the crashed server, or pick another scenario,
+agent and autonomy preset first.
 
 ## The operations console
 
@@ -106,14 +111,16 @@ diagnosis against it.
 **Taking part.** While a run plays, the Operator panel lets you:
 
 - **Inject chaos**: pick a fault (crash, exhaustion, hardware, path loss, site
-  outage, flood or benign surge) and its target; it starts at the next tick.
+  outage, flood or benign surge) and its target, and press **Inject**; it
+  starts at the next tick.
   The `calm` scenario has no scheduled faults, so every incident is one you
   injected.
 - **Put a site or a single server on maintenance hold**: the agent may still
   detect and diagnose a fault there but must not act on what is held, and its
   incident says which hold stops it ("not acting on lon-1: maintenance hold on
-  lon-1: disk swap"). Holding one server leaves the agent free to fix the other.
-  Release the hold and it carries on.
+  lon-1: disk swap"). Pick the site or server, give a reason and press
+  **Hold**. Holding one server leaves the agent free to fix the other. Press
+  **Release** and it carries on.
 - **Pause, resume or change speed.**
 
 **Replay.** Every tick is kept, so the timeline under the globe replays the
@@ -122,10 +129,13 @@ opened incident, a finished action) to jump there. Click a site on the globe or
 in the table for its readings over the last 300 ticks, the agent's diagnosis
 and reasoning, and its probes and actions, all at the replayed tick.
 
-**Evaluation view.** Replays the current scenario with no agent, the rule
-baseline and SentinelOps and draws their failure rates over the same incident
-window, and shows the saved results of `sentinelops experiment` (`serve
---results DIR`, default `results/tune`).
+**Evaluation view.** Switch from **Operations** to **Evaluation** at the top
+of the page. **Compare** (for example "Compare crash seed 100") replays the
+current scenario with no agent, the rule baseline and SentinelOps and draws
+their failure rates over the same incident window, with each agent's failure
+share before, during and after the incident and when it recovered. Below, the
+view shows the saved results of `sentinelops experiment` (`serve --results
+DIR`, default `results/tune`).
 
 **Keyboard.**
 
@@ -184,7 +194,7 @@ uv run sentinelops run --family crash --agent sentinel --seeds 0-4
 ```
 
 The `sentinel` agent fits its detector and diagnosis network on train-split
-runs the first time it is used in a process, which takes a few minutes.
+runs the first time it is used in a process, which takes a minute or two.
 
 Families: `crash`, `exhaustion`, `hardware`, `path_loss`, `site_outage`,
 `flood`, `benign_surge`, `mixed`. Add `--events DIR` to save each run's event
@@ -280,6 +290,10 @@ docs/         architecture notes and screenshots
 
 - **Mohamed Azab** — simulator, diagnosis, recovery planning, agent, evaluation, console
 - **Yassin Koubeisy** — faults and scenarios, anomaly detection, policy engine, verification, baseline
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ## References
 
