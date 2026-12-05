@@ -6,10 +6,20 @@ import countries110m from "world-atlas/countries-110m.json";
 import type { Topology } from "topojson-specification";
 import type { FeatureCollection } from "geojson";
 
-import type { SiteInfo, Status } from "../api";
+import type { HoldView, SiteInfo, Status } from "../api";
 import { useConsole } from "../store";
-import { IDLE_COLOR, STATUS_COLOR } from "../status";
-import { hops, THREAT_LABEL, threatKey, threats, type Hop, type Threat } from "../threats";
+import { IDLE_COLOR, STATUS_COLOR, STATUS_LABEL } from "../status";
+import {
+  hops,
+  markKey,
+  serverMarks,
+  THREAT_LABEL,
+  threatKey,
+  threats,
+  type Hop,
+  type ServerMark,
+  type Threat,
+} from "../threats";
 
 const world = countries110m as unknown as Topology;
 // The hex layer can't fill North Korea's outline at this resolution (its h3 library
@@ -21,6 +31,17 @@ const LAND = (feature(world, world.objects.countries) as FeatureCollection).feat
 
 interface SitePoint extends SiteInfo {
   status: Status | null;
+}
+
+/** One server's column, standing beside its site's other servers. */
+interface ServerPoint {
+  id: string;
+  site: string;
+  lat: number;
+  lon: number;
+  colour: string;
+  altitude: number;
+  label: string;
 }
 
 /**
@@ -66,11 +87,26 @@ const REROUTE = "#38bdf8"; // sky-400: traffic moved to another site
 const CALM_AIR = "#38bdf8"; // sky atmosphere: warming up, or something is being watched
 const HEALTHY_AIR = "#34d399"; // emerald, the healthy colour: every site fine, no fault
 const ATTACK_AIR = "#f43f5e";
+const HELD = "#38bdf8"; // sky-400, the hold colour in the panels
+const AGENT = "#f4f4f5"; // zinc-100: the agent is probing or acting on this server
+
+/** Colour of a server's column for its mark; unmarked servers take their site's status colour. */
+const MARK_COLOUR: Record<Exclude<ServerMark, null>, string> = {
+  fault: ATTACK,
+  held: HELD,
+  agent: AGENT,
+};
+// A site's servers stand this far apart (degrees along the ground), as thin columns.
+const SERVER_SPACING = 0.75;
+const SERVER_RADIUS = 0.6;
 
 // Layer accessors live outside the component: globe.gl rebuilds a layer whenever an
 // accessor is a new function, and rebuilding the land hexes every tick is expensive.
 const landColor = () => "rgba(125, 211, 252, 0.13)";
 const color = (p: SitePoint) => (p.status ? STATUS_COLOR[p.status] : IDLE_COLOR);
+const serverColour = (p: object) => (p as ServerPoint).colour;
+const serverAltitude = (p: object) => (p as ServerPoint).altitude;
+const serverLabel = (p: object) => (p as ServerPoint).label;
 const ARC_STYLE = {
   traffic: { colour: ["rgba(56,189,248,0.08)", "rgba(56,189,248,0.6)"], dash: 0.08, gap: 0.1, time: 4000, stroke: 0.22 },
   blocked: { colour: ["rgba(161,161,170,0.1)", "rgba(161,161,170,0.7)"], dash: 0.05, gap: 0.05, time: 3000, stroke: 0.2 },
@@ -188,8 +224,37 @@ const angleDeg = (a: { lat: number; lon: number }, b: { lat: number; lon: number
     ),
   ) / DEG;
 
+/**
+ * Every server as its own column, side by side across its site: red and tall where a
+ * fault is in effect on it, sky blue while held, white while the agent probes or acts
+ * on it, and otherwise its site's status colour (raised while the site alerts).
+ */
+function serverPoints(
+  points: SitePoint[],
+  marks: ReturnType<typeof serverMarks>,
+): ServerPoint[] {
+  return points.flatMap((site) => {
+    const servers = [...site.servers].sort();
+    const step = SERVER_SPACING / Math.max(0.2, Math.cos(site.lat * DEG));
+    return servers.map((id, i) => {
+      const { mark, detail } = marks[id] ?? { mark: null, detail: "" };
+      const status = site.status ? STATUS_LABEL[site.status].toLowerCase() : "idle";
+      return {
+        id,
+        site: site.id,
+        lat: site.lat,
+        lon: site.lon + (i - (servers.length - 1) / 2) * step,
+        colour: mark ? MARK_COLOUR[mark] : color(site),
+        altitude:
+          mark === "fault" ? 0.13 : site.status === "alert" ? 0.1 : mark === "agent" ? 0.07 : 0.04,
+        label: `${id} · ${site.name}: ${detail || status}. Click for the site's details.`,
+      };
+    });
+  });
+}
+
 /** Arcs, tags and rings for the threats in effect, plus every region's routed traffic. */
-function layers(points: SitePoint[], list: Threat[], routes: Hop[]) {
+function layers(points: SitePoint[], list: Threat[], routes: Hop[], holds: HoldView[]) {
   const arcs: Arc[] = routes.map(({ kind, from, to }) => ({
     kind,
     startLat: from.lat,
@@ -209,7 +274,10 @@ function layers(points: SitePoint[], list: Threat[], routes: Hop[]) {
   const regionTags: Tag[] = [];
   for (const threat of list) {
     const colour = threat.kind === "benign_surge" ? SURGE : ATTACK;
-    const label = (THREAT_LABEL[threat.kind] ?? threat.kind).toUpperCase();
+    const name = (THREAT_LABEL[threat.kind] ?? threat.kind).toUpperCase();
+    // A fault on one server names it, so lon-1 and lon-2 can be told apart.
+    const onServer = !threat.source && !points.some((p) => p.id === threat.target);
+    const label = onServer ? `${name} · ${threat.target.toUpperCase()}` : name;
     for (const id of threat.sites) {
       const site = points.find((p) => p.id === id);
       if (!site) continue;
@@ -241,6 +309,16 @@ function layers(points: SitePoint[], list: Threat[], routes: Hop[]) {
         place: "below",
       });
     }
+  }
+  // A hold is named on its site, unless something more urgent already is.
+  for (const hold of holds) {
+    if (notes.has(hold.site)) continue;
+    const what = hold.target === hold.site ? "ON HOLD" : `${hold.target.toUpperCase()} ON HOLD`;
+    const others = holds.filter((h) => h.site === hold.site && h !== hold).map((h) => h.target);
+    notes.set(hold.site, {
+      note: others.length ? `${[hold.target, ...others].join(", ").toUpperCase()} ON HOLD` : what,
+      colour: HELD,
+    });
   }
   // A site alerting with no fault behind it (a false alarm) still pulses.
   for (const p of points) {
@@ -279,6 +357,9 @@ export function Globe() {
   const active = useConsole((s) => s.active);
   const live = useConsole((s) => s.phase === "live" || s.phase === "finished");
   const select = useConsole((s) => s.select);
+  const holds = useConsole((s) => s.holds);
+  const frames = useConsole((s) => s.frames);
+  const cursor = useConsole((s) => s.cursor);
 
   const material = useMemo(
     () => new MeshPhongMaterial({ color: "#0b1018", emissive: "#05070b", shininess: 6 }),
@@ -302,10 +383,17 @@ export function Globe() {
   const routes = live && topology ? hops(topology, sites) : [];
   const routeKey = routes.map((h) => `${h.kind}:${h.from.lat},${h.from.lon}>${h.to.id}`).join(",");
   const statuses = points.map((p) => `${p.id}:${p.status}`).join(",");
-  const key = `${routeKey}|${threatKey(list)}|${statuses}`;
+  const holdKey = holds.map((h) => h.target).join(",");
+  const key = `${routeKey}|${threatKey(list)}|${statuses}|${holdKey}`;
   const { arcs, rings, tags } = useMemo(
-    () => layers(points, list, routes),
+    () => layers(points, list, routes, holds),
     [key], // `key` covers everything the layers depend on
+  );
+  // Server columns, from the frame shown (live or replayed); rebuilt only when a mark changes.
+  const marks = serverMarks(topology, frames, cursor ?? frames.length - 1);
+  const servers = useMemo(
+    () => serverPoints(points, marks),
+    [statuses, markKey(marks)], // the marks and statuses are all the columns depend on
   );
   const tagCache = useRef(new Map<string, HTMLDivElement>());
 
@@ -360,15 +448,15 @@ export function Globe() {
           hexPolygonResolution={3}
           hexPolygonMargin={0.35}
           hexPolygonColor={landColor}
-          pointsData={points}
+          pointsData={servers}
           pointLat="lat"
           pointLng="lon"
-          pointColor={(p) => color(p as SitePoint)}
-          pointAltitude={(p) => ((p as SitePoint).status === "alert" ? 0.1 : 0.04)}
-          pointRadius={1.05}
+          pointColor={serverColour}
+          pointAltitude={serverAltitude}
+          pointRadius={SERVER_RADIUS}
           pointsTransitionDuration={300}
-          pointLabel={(p) => `${(p as SitePoint).name}: click for details`}
-          onPointClick={(p) => select((p as SitePoint).id)}
+          pointLabel={serverLabel}
+          onPointClick={(p) => select((p as ServerPoint).site)}
           arcsData={arcs}
           arcColor={arcColour}
           arcDashLength={arcDash}

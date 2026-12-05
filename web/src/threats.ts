@@ -1,4 +1,11 @@
-import type { ChaosView, RegionInfo, SiteInfo, SiteState, TopologyInfo } from "./api";
+import type {
+  ChaosView,
+  RegionInfo,
+  SiteInfo,
+  SiteState,
+  TickFrame,
+  TopologyInfo,
+} from "./api";
 
 /** Faults that come from a client region's traffic rather than breaking a server or site. */
 const REGION_KINDS = new Set(["flood", "benign_surge"]);
@@ -115,3 +122,58 @@ export function threats(
 /** A string that changes only when what the threats hit changes (for memoising the globe). */
 export const threatKey = (list: Threat[]) =>
   list.map((t) => `${t.kind}:${t.target}>${t.sites.join("+")}`).join(",");
+
+/** What is happening to one server, most urgent first; `null` when nothing is. */
+export type ServerMark = "fault" | "held" | "agent" | null;
+
+/** How long a probe or action keeps its server marked, in ticks. */
+export const AGENT_MARK_TICKS = 20;
+
+const AGENT_EVENTS = new Set(["probe_started", "action"]);
+
+/**
+ * Each server's mark at frame `index`: a fault in effect on it (ground truth), a
+ * maintenance hold on it or its site, or a probe or action from the agent within the
+ * last {@link AGENT_MARK_TICKS} ticks. Built from the frames, so a replay shows it too.
+ */
+export function serverMarks(
+  topology: TopologyInfo | null,
+  frames: TickFrame[],
+  index: number,
+): Record<string, { mark: ServerMark; detail: string }> {
+  const out: Record<string, { mark: ServerMark; detail: string }> = {};
+  const frame = frames[index];
+  if (!topology || !frame) return out;
+  const touched = new Map<string, string>();
+  for (let i = index; i >= 0 && frames[i].tick > frame.tick - AGENT_MARK_TICKS; i--) {
+    for (const event of frames[i].events) {
+      const target = String(event.target ?? "");
+      if (AGENT_EVENTS.has(String(event.event)) && !touched.has(target)) {
+        const kind = String(event.kind).replaceAll("_", " ");
+        touched.set(target, event.event === "action" ? `agent: ${kind}` : `agent probe: ${kind}`);
+      }
+    }
+  }
+  for (const site of topology.sites) {
+    const siteHold = frame.holds.find((h) => h.target === site.id);
+    for (const server of site.servers) {
+      const fault = frame.active.find((f) => f.target === server);
+      const hold = frame.holds.find((h) => h.target === server) ?? siteHold;
+      const agent = touched.get(server);
+      out[server] = fault
+        ? { mark: "fault", detail: THREAT_LABEL[fault.kind] ?? fault.kind }
+        : hold
+          ? { mark: "held", detail: `on hold${hold.reason ? `: ${hold.reason}` : ""}` }
+          : agent
+            ? { mark: "agent", detail: agent }
+            : { mark: null, detail: "" };
+    }
+  }
+  return out;
+}
+
+/** A string that changes only when some server's mark changes (for memoising the globe). */
+export const markKey = (marks: Record<string, { mark: ServerMark; detail: string }>) =>
+  Object.entries(marks)
+    .map(([server, m]) => `${server}:${m.mark ?? ""}:${m.detail}`)
+    .join(",");

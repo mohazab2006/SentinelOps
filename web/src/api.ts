@@ -105,7 +105,9 @@ export interface RunStarted {
   alert_threshold: number;
 }
 
+/** A maintenance hold on a site or one server (`target`), in `site`. */
 export interface HoldView {
+  target: string;
   site: string;
   reason: string;
   since: number;
@@ -164,8 +166,8 @@ export type LiveMessage =
 /** What the console sends during a run; each is applied before the next tick. */
 export type ConsoleMessage =
   | { type: "decide"; request_id: number; approve: boolean }
-  | { type: "hold"; site: string; reason: string }
-  | { type: "release"; site: string }
+  | { type: "hold"; target: string; reason: string }
+  | { type: "release"; target: string }
   | { type: "inject"; kind: string; target: string }
   | Playback;
 

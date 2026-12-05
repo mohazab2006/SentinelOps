@@ -750,25 +750,36 @@ class SentinelAgent:
             )
             return
         record.wait_until = tick + self.config.replan_ticks
-        hold = self._hold_on(record.site, obs)
-        reason = "waiting is best" if hold is None else f"not acting: {hold}"
+        hold = self._hold_on(record, obs)
+        reason = "waiting is best" if hold is None else hold
         if record.history[-1].reason != reason:
             record.move(tick, IncidentPhase.PLANNING, reason)
 
-    def _hold_on(self, site: SiteId, obs: Observation) -> str | None:
-        """The maintenance hold that keeps the agent's hands off ``site``, if any.
+    def _hold_on(self, record: IncidentRecord, obs: Observation) -> str | None:
+        """Why a maintenance hold keeps the agent from fixing ``record``, if one does.
 
-        A hold blocks every action on the site, so the incident is diagnosed
-        but nothing is done; the incident says which hold, so the operator
-        sees why.
+        A hold on the site blocks every action there; a hold on one server
+        blocks only actions on that server, such as restarting it. The fix the
+        diagnosis calls for is checked first, then the site itself, so the
+        incident names the hold that stops it (``"not acting on lon-1:
+        maintenance hold on lon-1: disk swap"``) and the operator sees why.
         """
         if self.policy is None:
             return None
-        probe = Action(ActionKind.WITHDRAW, site)
-        decision, rule = self.policy.explain(probe, obs.calendar.weekday, obs.calendar.hour)
-        if decision != Decision.BLOCK or rule is None or not rule.name.startswith(HOLD_PREFIX):
-            return None
-        return rule.name
+        fix = direct_fix(record.belief)
+        candidates = [Action(ActionKind.WITHDRAW, record.site)]
+        if fix is not None:
+            candidates.insert(0, fix)
+        weekday, hour = obs.calendar.weekday, obs.calendar.hour
+        for action in candidates:
+            decision, rule = self.policy.explain(action, weekday, hour)
+            if (
+                decision == Decision.BLOCK
+                and rule is not None
+                and rule.name.startswith(HOLD_PREFIX)
+            ):
+                return f"not acting on {action.target}: {rule.name}"
+        return None
 
     def _start_restore(
         self, record: IncidentRecord, tick: int, requests: list[Action | ProbeRequest]

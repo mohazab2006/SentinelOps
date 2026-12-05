@@ -84,8 +84,11 @@ so and waits. Pick a scenario, an agent and an autonomy preset, and press
   </tr>
 </table>
 
-**Watching a run.** The globe streams every tick: a site turns amber when the
-detector flags one window and red once the alert persists. The large numbers
+**Watching a run.** The globe streams every tick. Each site stands as one
+column per server: a site's columns turn amber when the detector flags one
+window and red once the alert persists, and a single server's column turns
+blue while it is on hold and white while the agent probes or acts on it. The
+large numbers
 over the map count healthy and alerting sites, open incidents and requests
 waiting for you. The Incidents panel follows each incident the SentinelOps
 agent opens (its diagnosis, chosen action, a six-step lifecycle bar from detect
@@ -95,7 +98,8 @@ to close, its timeline, and the engineer handoff if it escalates).
 which the agent never sees: each client region's queries following its anycast
 route (bouncing off a withdrawn site to the next one), a DDoS flood as red
 attack traffic from the region into the sites it overloads, a legitimate surge
-in amber, and a red ring wherever a server or site has failed. The camera flies
+in amber, and a red ring wherever a server or site has failed, with the failed
+server's own column raised in red. The camera flies
 to whatever was hit, and a banner names the fault, so you can check the agent's
 diagnosis against it.
 
@@ -105,9 +109,11 @@ diagnosis against it.
   outage, flood or benign surge) and its target; it starts at the next tick.
   The `calm` scenario has no scheduled faults, so every incident is one you
   injected.
-- **Put a site on maintenance hold**: the agent may still detect and diagnose a
-  fault there but must not act on it, and its incident says which hold stops
-  it. Release the hold and it carries on.
+- **Put a site or a single server on maintenance hold**: the agent may still
+  detect and diagnose a fault there but must not act on what is held, and its
+  incident says which hold stops it ("not acting on lon-1: maintenance hold on
+  lon-1: disk swap"). Holding one server leaves the agent free to fix the other.
+  Release the hold and it carries on.
 - **Pause, resume or change speed.**
 
 **Replay.** Every tick is kept, so the timeline under the globe replays the

@@ -34,11 +34,11 @@ function markers(frames: TickFrame[]): Marker[] {
       out.push({ index, tick, tone: "fault", text: `injected ${label(c.kind)} on ${c.target}` });
     }
     chaos = frame.chaos.length;
-    const now = new Set(frame.holds.map((h) => h.site));
-    for (const site of now)
-      if (!holds.has(site)) out.push({ index, tick, tone: "hold", text: `hold on ${site}` });
-    for (const site of holds)
-      if (!now.has(site)) out.push({ index, tick, tone: "hold", text: `released ${site}` });
+    const now = new Set(frame.holds.map((h) => h.target));
+    for (const target of now)
+      if (!holds.has(target)) out.push({ index, tick, tone: "hold", text: `hold on ${target}` });
+    for (const target of holds)
+      if (!now.has(target)) out.push({ index, tick, tone: "hold", text: `released ${target}` });
     holds = now;
     for (const incident of frame.incidents) {
       if (!incidents.has(incident.id)) {

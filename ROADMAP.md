@@ -14,7 +14,7 @@ Task IDs are prefixed by owner: **M** = Mohamed Azab, **Y** = Yassin Koubeisy.
 | [M2 — Learned models](#m2--learned-models) | Nov 16 – Nov 22 | 🟢 Complete |
 | [M3 — Decision-making agent](#m3--decision-making-agent) | Nov 23 – Nov 29 | 🟢 Complete |
 | [M4 — Evaluation and demo features](#m4--evaluation-and-demo-features) | Nov 30 – Dec 4 | 🟢 Complete |
-| [M5 — Release](#m5--release) | Dec 5 – Dec 11 | 🟡 In progress (1/3) |
+| [M5 — Release](#m5--release) | Dec 5 – Dec 11 | 🟡 In progress (2/3) |
 
 Key dates: feature freeze **Dec 4** · live demonstration **Dec 7 – 11** ·
 code and report submission **Dec 11**.
@@ -85,7 +85,7 @@ report from held-out seeds.
 each.
 
 - [x] ~~M5.1 Fresh-clone reproducibility check ([#34](https://github.com/mohazab2006/SentinelOps/issues/34))~~ — Mohamed · Dec 5
-- [ ] M5.2 Server-level maintenance holds ([#38](https://github.com/mohazab2006/SentinelOps/issues/38)) — Mohamed
+- [x] ~~M5.2 Server-level maintenance holds ([#38](https://github.com/mohazab2006/SentinelOps/issues/38))~~ — Mohamed · Dec 5
 - [ ] Y5.1 Documentation and quickstart ([#33](https://github.com/mohazab2006/SentinelOps/issues/33)) — Yassin
 
 ---

@@ -213,7 +213,7 @@ def test_a_maintenance_hold_is_named_and_releasing_it_lets_the_agent_fix(
     agent, env = _run(models, (CRASH,), policy=held)
     assert _sent(env) == []
     (incident,) = _on(agent, "yyz")
-    assert _reasons(incident)[-1] == "not acting: maintenance hold on yyz: rack rebuild"
+    assert _reasons(incident)[-1] == "not acting on yyz-1: maintenance hold on yyz: rack rebuild"
     assert incident.belief is not None  # diagnosed, just not acted on
 
     # The same incident with the hold lifted mid-run: the agent restarts the server.
@@ -228,6 +228,23 @@ def test_a_maintenance_hold_is_named_and_releasing_it_lets_the_agent_fix(
             env.policy = free
             agent.use_policy(free)
         obs = env.step(agent.act(obs))
+    assert ("restart", "yyz-1") in _sent(env)
+    assert env.truth.cleared == {0}
+
+
+def test_a_server_hold_stops_only_that_servers_fix(models: SentinelModels) -> None:
+    def held(server: str) -> RuleSet:
+        hold = MaintenanceHold(server, reason="disk swap")
+        return build_policy(Preset.FULL_AUTONOMY, holds=[hold], topology=TOPO)
+
+    # The crashed server is the one held: diagnosed, not restarted, and the hold named.
+    agent, env = _run(models, (CRASH,), policy=held("yyz-1"))
+    assert _sent(env) == []
+    (incident,) = _on(agent, "yyz")
+    assert _reasons(incident)[-1] == "not acting on yyz-1: maintenance hold on yyz-1: disk swap"
+
+    # Its neighbour is held instead: the crashed server is restarted as usual.
+    agent, env = _run(models, (CRASH,), policy=held("yyz-2"))
     assert ("restart", "yyz-1") in _sent(env)
     assert env.truth.cleared == {0}
 

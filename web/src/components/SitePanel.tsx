@@ -83,7 +83,7 @@ export function SitePanel() {
   const cursor = useConsole((s) => s.cursor);
   const state = useConsole((s) => (selected ? s.sites[selected] : undefined));
   const incidents = useConsole((s) => s.incidents);
-  const hold = useConsole((s) => s.holds.find((h) => h.site === selected));
+  const holds = useConsole((s) => s.holds);
   const index = cursor ?? frames.length - 1;
   const recent = useMemo(
     () => frames.slice(Math.max(0, index - WINDOW + 1), index + 1),
@@ -130,12 +130,29 @@ export function SitePanel() {
         </button>
       </div>
 
-      {hold && (
-        <p className="mt-3 flex items-center gap-1.5 rounded-md border border-sky-400/30 bg-sky-400/10 px-2 py-1.5 text-xs text-sky-100">
-          <LockSimple size={12} weight="fill" />
-          On hold{hold.reason ? `: ${hold.reason}` : ""}. The agent may diagnose but not act.
-        </p>
-      )}
+      {holds
+        .filter((h) => h.site === selected)
+        .map((h) => (
+          <p
+            key={h.target}
+            className="mt-3 flex items-center gap-1.5 rounded-md border border-sky-400/30 bg-sky-400/10 px-2 py-1.5 text-xs text-sky-100"
+          >
+            <LockSimple size={12} weight="fill" className="shrink-0" />
+            <span>
+              {h.target === h.site ? (
+                "On hold"
+              ) : (
+                <>
+                  <span className="font-mono">{h.target}</span> on hold
+                </>
+              )}
+              {h.reason ? `: ${h.reason}` : ""}.{" "}
+              {h.target === h.site
+                ? "The agent may diagnose but not act."
+                : "The agent may not act on that server."}
+            </span>
+          </p>
+        ))}
 
       <div className="mt-4 space-y-3">
         <Sparkline

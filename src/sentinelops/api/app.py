@@ -10,7 +10,7 @@ compared with the alert threshold tuned on the tune split
 :data:`ALERT_PERSISTENCE` alerted ticks in a row. It also holds the agent's
 incidents and the approval requests waiting for the operator, who answers them
 by sending a :class:`~sentinelops.api.schemas.Decision` on the same socket.
-The operator can also put a site on maintenance hold (the agent then diagnoses
+The operator can also put a site or one server on maintenance hold (the agent then diagnoses
 it but must not act on it), inject a fault (chaos), and pause or change speed.
 Everything the console sends is applied between ticks, so a run stays
 deterministic given when it arrives. The console only draws what it is sent;
@@ -213,7 +213,7 @@ class LiveRun:
         self.preset = Preset(preset).value
         self.paused = False
         self.speed = 20.0
-        self.holds: dict[SiteId, HoldView] = {}
+        self.holds: dict[str, HoldView] = {}
         self.chaos: list[ChaosView] = []
         policy = build_policy(self.preset, topology=topology)
         self.env = DnsEnv(
@@ -265,37 +265,48 @@ class LiveRun:
             if index not in cleared and fault.active_at(tick)
         ]
 
-    def hold(self, site: str, reason: str) -> None:
-        """Put ``site`` on maintenance hold from the next tick: nothing may act on it.
+    def hold(self, target: str, reason: str) -> None:
+        """Put a site or one server on maintenance hold from the next tick.
 
-        Approval requests already waiting for an action on the site are
-        rejected, so a click on an old request cannot get around the hold.
+        Nothing may act on a held server; nothing may act on a held site or
+        any of its servers. Approval requests already waiting for an action the
+        hold now covers are rejected, so a click on an old request cannot get
+        around the hold.
 
         Raises:
-            ValueError: If ``site`` is not a site of the network.
+            ValueError: If ``target`` is neither a site nor a server of the network.
         """
-        if site not in self.topology.sites:
-            raise ValueError(f"unknown site {site!r}")
-        sid = SiteId(site)
-        self.holds[sid] = HoldView(site=site, reason=reason.strip(), since=max(self.env.tick, 0))
+        site = self._site_of(target)
+        self.holds[target] = HoldView(
+            target=target, site=site, reason=reason.strip(), since=max(self.env.tick, 0)
+        )
         self._apply_policy()
         for request in self.env.approvals.pending():
-            target = request.action.target
-            owner = (
-                target if target in self.topology.sites else self.topology.site_of(ServerId(target))
-            )
-            if owner == sid:
+            covered = request.action.target
+            if covered == target or (target == site and self._site_of(covered) == site):
                 self.env.approvals.reject(request.request_id, max(self.env.tick, 0))
 
-    def release(self, site: str) -> None:
-        """Lift ``site``'s maintenance hold.
+    def release(self, target: str) -> None:
+        """Lift the maintenance hold on a site or server.
 
         Raises:
-            ValueError: If the site is not on hold.
+            ValueError: If ``target`` is not on hold.
         """
-        if self.holds.pop(SiteId(site), None) is None:
-            raise ValueError(f"{site!r} is not on hold")
+        if self.holds.pop(target, None) is None:
+            raise ValueError(f"{target!r} is not on hold")
         self._apply_policy()
+
+    def _site_of(self, target: str) -> str:
+        """The site ``target`` is, or is in.
+
+        Raises:
+            ValueError: If ``target`` is neither a site nor a server.
+        """
+        if target in self.topology.sites:
+            return target
+        if target in self.topology.servers:
+            return str(self.topology.site_of(ServerId(target)))
+        raise ValueError(f"unknown site or server {target!r}")
 
     def inject(self, kind: str, target: str) -> ChaosView:
         """Inject a fault that starts at the next tick (see :func:`chaos_fault`).
@@ -310,7 +321,7 @@ class LiveRun:
         return view
 
     def _apply_policy(self) -> None:
-        holds = [MaintenanceHold(h.site, reason=h.reason) for h in self.holds.values()]
+        holds = [MaintenanceHold(h.target, reason=h.reason) for h in self.holds.values()]
         policy = build_policy(self.preset, holds=holds, topology=self.topology)
         self.env.policy = policy
         if isinstance(self.agent, PolicyAware):
@@ -327,9 +338,9 @@ class LiveRun:
             if isinstance(message, Decision):
                 self.decide(message.request_id, message.approve)
             elif isinstance(message, Hold):
-                self.hold(message.site, message.reason)
+                self.hold(message.target, message.reason)
             elif isinstance(message, Release):
-                self.release(message.site)
+                self.release(message.target)
             elif isinstance(message, Inject):
                 self.inject(message.kind, message.target)
             else:

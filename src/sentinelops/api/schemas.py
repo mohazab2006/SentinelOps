@@ -158,8 +158,13 @@ class RunStarted(_Message):
 
 
 class HoldView(_Message):
-    """A maintenance hold the operator put on a site: the agent must not act on it."""
+    """A maintenance hold the operator put on a site or one server: the agent must not act on it.
 
+    ``target`` is what is held (``"lon"`` or ``"lon-1"``); ``site`` is the site
+    it is in, so the console can mark the site either way.
+    """
+
+    target: str
     site: str
     reason: str
     since: int
@@ -210,18 +215,18 @@ class Decision(_Message):
 
 
 class Hold(_Message):
-    """Sent by the console: put a site on maintenance hold (applied before the next tick)."""
+    """Sent by the console: put a site or server on maintenance hold (from the next tick)."""
 
     type: Literal["hold"] = "hold"
-    site: str
+    target: str
     reason: str = Field(default="", max_length=60)
 
 
 class Release(_Message):
-    """Sent by the console: lift a site's maintenance hold."""
+    """Sent by the console: lift the maintenance hold on a site or server."""
 
     type: Literal["release"] = "release"
-    site: str
+    target: str
 
 
 class Inject(_Message):

@@ -123,37 +123,45 @@ function Chaos({ live }: { live: boolean }) {
   );
 }
 
-/** Put a site on maintenance hold, and the holds in force. */
+/** Put a site or one server on maintenance hold, and the holds in force. */
 function Holds({ live }: { live: boolean }) {
   const sites = useConsole((s) => s.topology?.sites ?? NONE);
   const holds = useConsole((s) => s.holds);
   const hold = useConsole((s) => s.hold);
   const release = useConsole((s) => s.release);
   const maxReason = useConsole((s) => s.options?.max_reason_length ?? 60);
-  const [site, setSite] = useState("lon");
+  const [target, setTarget] = useState("lon");
   const [reason, setReason] = useState("rack rebuild");
-  const held = new Set(holds.map((h) => h.site));
+  const held = new Set(holds.map((h) => h.target));
+  // A held site already covers its servers.
+  const site = sites.find((s) => s.id === target || s.servers.includes(target));
+  const covered = held.has(target) || (site !== undefined && held.has(site.id));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!held.has(site)) hold(site, reason);
+    if (!covered) hold(target, reason);
   };
 
   return (
     <div className="space-y-3">
       <form onSubmit={submit} className="grid grid-cols-[1fr_1.4fr_auto] items-end gap-2">
         <label className="flex flex-col gap-1.5 text-xs text-zinc-400">
-          Site
+          Site or server
           <select
             className={field}
-            value={site}
-            onChange={(e) => setSite(e.target.value)}
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
             disabled={!live}
           >
             {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
+              <optgroup key={s.id} label={s.name}>
+                <option value={s.id}>{s.name}</option>
+                {s.servers.map((server) => (
+                  <option key={server} value={server}>
+                    {server}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
         </label>
@@ -169,7 +177,7 @@ function Holds({ live }: { live: boolean }) {
         </label>
         <button
           type="submit"
-          disabled={!live || held.has(site)}
+          disabled={!live || covered}
           className={`${button} bg-sky-400 text-zinc-950 hover:bg-sky-300`}
         >
           <LockSimple size={14} weight="fill" />
@@ -180,18 +188,21 @@ function Holds({ live }: { live: boolean }) {
         <ul className="space-y-1.5">
           {holds.map((h) => (
             <li
-              key={h.site}
+              key={h.target}
               className="flex items-center justify-between gap-2 rounded-md border border-sky-400/30 bg-sky-400/10 px-2.5 py-1.5 text-xs text-sky-100"
             >
               <span>
-                <span className="font-medium">{siteName(h.site)}</span> on hold
+                <span className="font-medium">
+                  {h.target === h.site ? siteName(h.site) : `${h.target} (${siteName(h.site)})`}
+                </span>{" "}
+                on hold
                 {h.reason ? `: ${h.reason}` : ""}
                 <span className="ml-1 font-mono text-sky-300/70">since {h.since}</span>
               </span>
               <button
                 type="button"
                 disabled={!live}
-                onClick={() => release(h.site)}
+                onClick={() => release(h.target)}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-sky-200 hover:bg-sky-400/20 disabled:opacity-40"
               >
                 <LockSimpleOpen size={12} />

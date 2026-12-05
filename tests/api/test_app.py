@@ -31,7 +31,7 @@ from sentinelops.detect.features import WARMUP_TICKS
 from sentinelops.policy import Preset
 from sentinelops.scenarios import FAMILIES, Scenario
 from sentinelops.sim.faults import Fault, FaultKind
-from sentinelops.sim.topology import SiteId, default_topology
+from sentinelops.sim.topology import ServerId, SiteId, default_topology
 
 TOPO = default_topology()
 SHORT = WARMUP_TICKS + 20  # a few scored ticks after the warm-up
@@ -366,9 +366,10 @@ def test_a_hold_blocks_the_site_and_rejects_its_waiting_requests() -> None:
     frame = run.step()
     while not frame.approvals:
         frame = run.step()
-    assert run.apply(Hold(site="lon", reason="rack rebuild")) is None
+    assert run.apply(Hold(target="lon", reason="rack rebuild")) is None
     frame = run.step()
     assert frame.holds[0].model_dump() == {
+        "target": "lon",
         "site": "lon",
         "reason": "rack rebuild",
         "since": frame.tick - 1,
@@ -379,15 +380,43 @@ def test_a_hold_blocks_the_site_and_rejects_its_waiting_requests() -> None:
         frame = run.step()
     blocked = [e for e in frame.events if e.get("status") == "blocked"]
     assert all(e["target"].startswith("lon") for e in blocked)
-    assert run.apply(Release(site="lon")) is None
+    assert run.apply(Release(target="lon")) is None
     assert run.step().holds == []
+
+
+def test_a_server_hold_covers_that_server_only() -> None:
+    run = _conservative_rules_run()
+    frame = run.step()
+    while not frame.approvals:  # the baseline asks to restart the crashed server
+        frame = run.step()
+    (request,) = frame.approvals
+    crashed = request.target
+    site = str(TOPO.site_of(ServerId(crashed)))
+    other = next(s for s in TOPO.servers_at(SiteId(site)) if s != crashed)
+
+    assert run.apply(Hold(target=other, reason="disk swap")) is None
+    frame = run.step()
+    assert frame.holds[0].model_dump() == {
+        "target": other,
+        "site": site,
+        "reason": "disk swap",
+        "since": frame.tick - 1,
+    }
+    assert [a.target for a in frame.approvals] == [crashed]  # not covered: still waiting
+
+    assert run.apply(Hold(target=crashed, reason="")) is None
+    frame = run.step()
+    assert not frame.approvals
+    assert [e["status"] for e in frame.events if e["event"] == "action"] == ["rejected"]
+    assert run.apply(Release(target=other)) is None
+    assert [h.target for h in run.step().holds] == [crashed]
 
 
 def test_bad_requests_get_a_notice_and_change_nothing() -> None:
     run = _conservative_rules_run()
     run.step()
-    assert run.apply(Hold(site="mars")) == Notice(message="unknown site 'mars'")
-    assert run.apply(Release(site="lon")) == Notice(message="'lon' is not on hold")
+    assert run.apply(Hold(target="mars")) == Notice(message="unknown site or server 'mars'")
+    assert run.apply(Release(target="lon")) == Notice(message="'lon' is not on hold")
     notice = run.apply(Inject(kind="crash", target="lon"))
     assert isinstance(notice, Notice) and "not a server" in notice.message
     notice = run.apply(Inject(kind="meteor", target="lon"))

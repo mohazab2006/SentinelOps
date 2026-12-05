@@ -62,8 +62,9 @@ interface ConsoleState extends Shown {
   start: (request: RunRequest) => void;
   stop: () => void;
   decide: (requestId: number, approve: boolean) => void;
-  hold: (site: string, reason: string) => void;
-  release: (site: string) => void;
+  /** Put a site or one server on maintenance hold. */
+  hold: (target: string, reason: string) => void;
+  release: (target: string) => void;
   inject: (kind: string, target: string) => void;
   setPaused: (paused: boolean) => void;
   setSpeed: (speed: number) => void;
@@ -226,12 +227,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    hold: (site, reason) => {
-      if (send({ type: "hold", site, reason })) set({ notice: null });
+    hold: (target, reason) => {
+      if (send({ type: "hold", target, reason })) set({ notice: null });
     },
 
-    release: (site) => {
-      send({ type: "release", site });
+    release: (target) => {
+      send({ type: "release", target });
     },
 
     inject: (kind, target) => {

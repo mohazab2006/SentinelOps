@@ -43,7 +43,13 @@ export function SiteTable() {
   const selected = useConsole((s) => s.selected);
   const select = useConsole((s) => s.select);
   const holds = useConsole((s) => s.holds);
-  const held = new Set(holds.map((h) => h.site));
+  // What is held at each site: the whole site ("on hold") or some servers ("lon-1 on hold").
+  const held = new Map<string, string>();
+  for (const site of new Set(holds.map((h) => h.site))) {
+    const here = holds.filter((h) => h.site === site);
+    const whole = here.some((h) => h.target === site);
+    held.set(site, whole ? "on hold" : `${here.map((h) => h.target).join(", ")} on hold`);
+  }
   const rows = [...(topology?.sites ?? [])].sort(
     (a, b) =>
       RANK[sites[a.id]?.status ?? "warmup"] - RANK[sites[b.id]?.status ?? "warmup"] ||
@@ -90,7 +96,7 @@ export function SiteTable() {
                     <div className="text-[11px] text-zinc-500">
                       {status ? STATUS_LABEL[status] : site.id}
                       {state && !state.announced ? " · withdrawn" : ""}
-                      {held.has(site.id) ? " · on hold" : ""}
+                      {held.has(site.id) ? ` · ${held.get(site.id)}` : ""}
                     </div>
                   </div>
                 </div>
