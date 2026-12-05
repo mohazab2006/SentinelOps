@@ -67,3 +67,73 @@ jobs:
 
       - name: Type-check and build
         run: npm run build
+
+  quickstart:
+    # Installs the project from scratch and runs the README's own commands, so the
+    # README cannot drift from the code. Only runs once the normal checks pass.
+    name: Quickstart from a clean install
+    runs-on: ubuntu-latest
+    needs: [checks, web]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install (uv sync)
+        run: uv sync --locked
+
+      - name: Show the command line
+        run: uv run sentinelops --help
+
+      - name: Run the no-op agent
+        run: uv run sentinelops run --family crash --agent noop --seeds 0-0
+
+      - name: Run the rule baseline
+        run: uv run sentinelops run --family crash --agent rules --seeds 0-0
+
+      - name: Run SentinelOps (fits its models from scratch)
+        run: uv run sentinelops run --family crash --agent sentinel --seeds 0-0
+
+      - name: Compare SentinelOps with the rule baseline
+        run: >-
+          uv run sentinelops compare --candidate sentinel --baseline rules
+          --seeds 100-101 --families crash --workers 2
+
+      - name: Run the headline experiment and draw its figure
+        run: |
+          uv run sentinelops experiment headline --seeds 100-100 --families crash \
+            --workers 2 --out "$RUNNER_TEMP/quickstart"
+          test -f "$RUNNER_TEMP/quickstart/figures/headline.png"
+
+      - name: Set up Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build the console
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Serve the console and check it answers
+        run: |
+          uv run sentinelops serve --port 8000 > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 60); do
+            curl -fsS http://127.0.0.1:8000/api/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8000/api/health
+          curl -fsS http://127.0.0.1:8000/ | grep -q '<div id="root">'
+          curl -fsS http://127.0.0.1:8000/api/topology | grep -q '"sites"'
+
+      - name: Show the server log
+        if: always()
+        run: cat "$RUNNER_TEMP/serve.log" || true

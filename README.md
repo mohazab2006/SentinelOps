@@ -44,9 +44,14 @@ version automatically) and Node 22 for the console.
 git clone https://github.com/mohazab2006/SentinelOps.git
 cd SentinelOps
 uv sync
-cd web && npm ci && npm run build && cd ..   # build the console once
-uv run sentinelops serve                     # then open http://127.0.0.1:8000
+cd web          # build the console once
+npm ci
+npm run build
+cd ..
+uv run sentinelops serve    # then open http://127.0.0.1:8000
 ```
+
+The same commands work in PowerShell on Windows.
 
 `serve` fits the agent's models in the background when it starts (a few
 minutes, depending on the machine); a SentinelOps run started before that says
@@ -240,7 +245,9 @@ uv run ruff format .     # format
 uv run mypy              # type-check
 ```
 
-Every push runs the same checks in GitHub Actions on Linux and Windows. See
+Every push runs the same checks in GitHub Actions on Linux and Windows. CI also
+installs the project from scratch and runs this README's commands, from
+`uv sync` to serving the console, so the instructions stay true. See
 [ROADMAP.md](ROADMAP.md) for milestone progress.
 
 ## Project layout
