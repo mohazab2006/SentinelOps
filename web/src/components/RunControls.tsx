@@ -1,24 +1,40 @@
 import { Play, Stop } from "@phosphor-icons/react";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { label, PRESET_DESCRIPTION } from "../labels";
 import { useConsole } from "../store";
 
 const field =
   "w-full rounded-md border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-100 " +
-  "outline-none transition-colors focus:border-zinc-500";
+  "outline-none transition-colors focus:border-zinc-500 " +
+  "disabled:cursor-not-allowed disabled:opacity-60";
 
-/** Pick a scenario and start or stop its live stream. */
+/**
+ * Pick a scenario and start or stop its live stream.
+ *
+ * The fields show the current run's choices (after switching views or
+ * rejoining a run) and are locked while it runs: a run keeps its scenario,
+ * agent and preset, so changing them means stopping and starting again.
+ */
 export function RunControls() {
   const options = useConsole((s) => s.options);
   const phase = useConsole((s) => s.phase);
   const start = useConsole((s) => s.start);
   const stop = useConsole((s) => s.stop);
-  const [family, setFamily] = useState("crash");
-  const [agent, setAgent] = useState("sentinel");
-  const [preset, setPreset] = useState("balanced");
-  const [seed, setSeed] = useState("100");
+  const run = useConsole((s) => s.run);
+  const [family, setFamily] = useState(run?.family ?? "crash");
+  const [agent, setAgent] = useState(run?.agent ?? "sentinel");
+  const [preset, setPreset] = useState(run?.preset ?? "balanced");
+  const [seed, setSeed] = useState(String(run?.seed ?? 100));
   const speed = useConsole((s) => s.speed);
+
+  useEffect(() => {
+    if (!run) return;
+    setFamily(run.family);
+    setAgent(run.agent);
+    setPreset(run.preset);
+    setSeed(String(run.seed));
+  }, [run]);
 
   // Plain digits only: "1e30" is an integer to JavaScript but not to the server.
   const seedValid = /^\d{1,9}$/.test(seed);
@@ -35,7 +51,12 @@ export function RunControls() {
     <form onSubmit={submit} className="grid grid-cols-2 gap-x-3 gap-y-3">
       <label className="flex flex-col gap-1.5 text-xs text-zinc-400">
         Scenario
-        <select className={field} value={family} onChange={(e) => setFamily(e.target.value)}>
+        <select
+          className={field}
+          value={family}
+          disabled={running}
+          onChange={(e) => setFamily(e.target.value)}
+        >
           {(options?.families ?? []).map((f) => (
             <option key={f} value={f}>
               {label(f)}
@@ -49,6 +70,7 @@ export function RunControls() {
           className={`${field} font-mono ${seedValid ? "" : "border-rose-500/70"}`}
           inputMode="numeric"
           value={seed}
+          disabled={running}
           onChange={(e) => setSeed(e.target.value.trim())}
           aria-invalid={!seedValid}
           aria-describedby="seed-help"
@@ -59,7 +81,12 @@ export function RunControls() {
       </label>
       <label className="col-span-2 flex flex-col gap-1.5 text-xs text-zinc-400">
         Agent
-        <select className={field} value={agent} onChange={(e) => setAgent(e.target.value)}>
+        <select
+          className={field}
+          value={agent}
+          disabled={running}
+          onChange={(e) => setAgent(e.target.value)}
+        >
           {(options?.agents ?? []).map((a) => (
             <option key={a} value={a}>
               {label(a)}
@@ -72,6 +99,7 @@ export function RunControls() {
         <select
           className={field}
           value={preset}
+          disabled={running}
           onChange={(e) => setPreset(e.target.value)}
           aria-describedby="preset-help"
         >
@@ -83,6 +111,7 @@ export function RunControls() {
         </select>
         <span id="preset-help" className="text-zinc-500">
           {PRESET_DESCRIPTION[preset] ?? ""}
+          {running ? " Fixed for this run: stop it to change." : ""}
         </span>
       </label>
       <button

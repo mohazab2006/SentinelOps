@@ -149,6 +149,8 @@ class RunStarted(_Message):
     """First message of a live run."""
 
     type: Literal["run_started"] = "run_started"
+    run_id: int
+    """Numbers the server's runs from 1, so the console can say which one to forget."""
     family: str
     seed: int
     agent: str
@@ -197,6 +199,13 @@ class TickFrame(_Message):
     holds: list[HoldView] = []
     chaos: list[ChaosView] = []
     active: list[ChaosView] = []
+
+
+class CatchUp(_Message):
+    """Frames a rejoining console missed, oldest first: it rebuilds its replay from them."""
+
+    type: Literal["catch_up"] = "catch_up"
+    frames: list[TickFrame]
 
 
 class Preparing(_Message):

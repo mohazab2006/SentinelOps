@@ -16,6 +16,11 @@ Everything the console sends is applied between ticks, so a run stays
 deterministic given when it arrives. The console only draws what it is sent;
 it never computes anything about the simulation itself.
 
+If the console goes away (a reload, a crashed tab), the server keeps its run,
+stopped where it was, with every frame sent so far. A console that opens
+``/ws/live?rejoin=true`` gets those frames back and the run carries on; starting
+a new run drops the kept one.
+
 Run it with ``sentinelops serve``; the built web console is served from the
 same address.
 """
@@ -24,13 +29,17 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter, ValidationError
+from starlette.responses import Response
+from starlette.types import Scope
 
 from sentinelops import __version__
 from sentinelops.agent.base import Agent, PolicyAware
@@ -47,6 +56,7 @@ from sentinelops.agent.sentinel import (
 from sentinelops.api.evaluation import compare_agents, evaluation_summary
 from sentinelops.api.schemas import (
     ApprovalView,
+    CatchUp,
     ChaosKind,
     ChaosView,
     ConsoleMessage,
@@ -447,6 +457,50 @@ def _check_run(family: str, agent: str, preset: str, speed: float) -> str | None
     return None
 
 
+class ConsoleFiles(StaticFiles):
+    """The built web console. Its page is never cached, so a rebuilt console loads at once.
+
+    The scripts and styles the page names carry a hash of their content in
+    their file names, so those can be cached; only the page must be fetched
+    again, or a browser keeps running an old build.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        """Serve ``path``, marking HTML so the browser asks again every time."""
+        response = await super().get_response(path, scope)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+CATCH_UP_FRAMES = 300
+"""Frames per :class:`~sentinelops.api.schemas.CatchUp` message sent to a rejoining console."""
+
+
+@dataclass
+class KeptRun:
+    """A live run and every frame it has sent, kept so a reopened console can rejoin it."""
+
+    run: LiveRun
+    started: RunStarted
+    frames: list[TickFrame] = field(default_factory=list)
+    watched: bool = False
+    """Whether a console is streaming the run right now (then nobody else may rejoin it)."""
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def step(self) -> TickFrame:
+        """Simulate the next tick and record its frame, as one step.
+
+        A console that leaves mid-tick (its handler cancelled) cannot then
+        leave the run a tick ahead of its frames, nor overlap the next
+        console's first tick.
+        """
+        with self._lock:
+            frame = self.run.step()
+            self.frames.append(frame)
+            return frame
+
+
 async def _listen(websocket: WebSocket, inbox: asyncio.Queue[ConsoleMessage]) -> None:
     """Queue every valid message the console sends; ignore anything else."""
     try:
@@ -494,6 +548,8 @@ def create_app(
         detectors["detector"] = detector
     fits: dict[str, asyncio.Future[SentinelModels]] = {}
     comparisons: dict[tuple[str, int], list[dict[str, object]]] = {}
+    kept: dict[str, KeptRun] = {}  # at most one: the latest run, for a reopened console
+    run_ids = itertools.count(1)
 
     def start_fit() -> asyncio.Future[SentinelModels]:
         """Fit the default models in a worker thread (once per server)."""
@@ -574,6 +630,19 @@ def create_app(
             comparisons[key] = await asyncio.to_thread(compare_agents, scenario, topo, fitted)
         return comparisons[key]
 
+    @app.get("/api/live")
+    def kept_run() -> RunStarted | None:
+        """The run a reopened console can rejoin (``/ws/live?rejoin=true``), if any."""
+        session = kept.get("run")
+        return None if session is None or session.watched else session.started
+
+    @app.delete("/api/live", status_code=204)
+    def forget_run(run_id: int) -> None:
+        """Forget run ``run_id`` if it is the kept one: the operator stopped it on purpose."""
+        session = kept.get("run")
+        if session is not None and session.started.run_id == run_id:
+            del kept["run"]
+
     @app.websocket("/ws/live")
     async def live(
         websocket: WebSocket,
@@ -582,14 +651,29 @@ def create_app(
         agent: str = "noop",
         preset: str = DEFAULT_PRESET,
         speed: float = 20.0,
+        rejoin: bool = False,
     ) -> None:
         """Play a scenario: ``run_started``, one ``tick`` per tick, ``run_finished``.
 
         The console may send :data:`ConsoleMessage` values at any time; each
         is applied before the next tick is simulated. While paused, no tick is
         simulated but messages are still applied.
+
+        With ``rejoin``, the other parameters are ignored: the console takes
+        over the run kept when its last console went away. It gets
+        ``run_started``, the frames sent so far in ``catch_up`` messages and
+        the playback state, then the run goes on as before.
         """
         await websocket.accept()
+        if rejoin:
+            session = kept.get("run")
+            if session is None or session.watched:
+                nothing = ErrorMessage(message="no run to rejoin")
+                await websocket.send_text(nothing.model_dump_json())
+                await websocket.close(code=1008)
+                return
+            await _play(websocket, session, rejoined=True)
+            return
         problem = _check_run(family, agent, preset, speed)
         if problem is None:
             try:
@@ -604,8 +688,10 @@ def create_app(
             await websocket.send_text(ErrorMessage(message=problem).model_dump_json())
             await websocket.close(code=1008)
             return
+        kept.pop("run", None)  # the new run replaces it, even before its models are ready
         inbox: asyncio.Queue[ConsoleMessage] = asyncio.Queue()
         listener = asyncio.create_task(_listen(websocket, inbox))
+        handed_over = False
         try:
             fitted = models
             if agent == "sentinel" and fitted is None:
@@ -614,6 +700,8 @@ def create_app(
                     note = "Fitting the agent's models (a few minutes, once per server start)"
                     await websocket.send_text(Preparing(message=note).model_dump_json())
                 fitted = await asyncio.shield(future)  # a console leaving doesn't stop the fit
+            if listener.done():
+                return  # the console left while the models were fitted: no run to keep
             run = LiveRun(
                 scenario,
                 agent,
@@ -623,7 +711,9 @@ def create_app(
                 preset=preset,
                 models=fitted,
             )
+            run.speed = speed
             started = RunStarted(
+                run_id=next(run_ids),
                 family=family,
                 seed=seed,
                 agent=agent,
@@ -631,17 +721,52 @@ def create_app(
                 horizon=scenario.horizon,
                 alert_threshold=threshold,
             )
-            await websocket.send_text(started.model_dump_json())
-            run.speed = speed
+            kept["run"] = session = KeptRun(run, started)
+            handed_over = True
+        except WebSocketDisconnect:
+            return  # left while the models were fitted: there is no run to keep
+        finally:
+            if not handed_over:
+                listener.cancel()
+        await _play(websocket, session, inbox, listener)
 
-            async def apply(message: ConsoleMessage) -> None:
-                reply = run.apply(message)
-                if reply is not None:
-                    await websocket.send_text(reply.model_dump_json())
+    async def _play(
+        websocket: WebSocket,
+        session: KeptRun,
+        inbox: asyncio.Queue[ConsoleMessage] | None = None,
+        listener: asyncio.Task[None] | None = None,
+        *,
+        rejoined: bool = False,
+    ) -> None:
+        """Stream ``session``'s run until it ends or the console goes away.
 
+        Either way the run stays kept, stopped where it was (a finished one
+        too, so a reopened console still has its replay).
+        """
+        if inbox is None or listener is None:
+            inbox = asyncio.Queue()
+            listener = asyncio.create_task(_listen(websocket, inbox))
+        run = session.run
+        session.watched = True
+
+        async def apply(message: ConsoleMessage) -> None:
+            reply = run.apply(message)
+            if reply is not None:
+                await websocket.send_text(reply.model_dump_json())
+
+        try:
+            await websocket.send_text(session.started.model_dump_json())
+            if rejoined:
+                for first in range(0, len(session.frames), CATCH_UP_FRAMES):
+                    chunk = CatchUp(frames=session.frames[first : first + CATCH_UP_FRAMES])
+                    await websocket.send_text(chunk.model_dump_json())
+                playback = Playback(paused=run.paused, speed=run.speed)
+                await websocket.send_text(playback.model_dump_json())
             while not run.done:
                 while not inbox.empty():
                     await apply(inbox.get_nowait())
+                if listener.done():  # the console left: stop here, before another tick
+                    return
                 if run.paused:  # nothing to simulate until the console says something
                     message = asyncio.ensure_future(inbox.get())
                     await asyncio.wait({message, listener}, return_when=asyncio.FIRST_COMPLETED)
@@ -650,16 +775,17 @@ def create_app(
                         return
                     await apply(message.result())
                     continue
-                frame = await asyncio.to_thread(run.step)
+                frame = await asyncio.to_thread(session.step)
                 await websocket.send_text(frame.model_dump_json())
                 await asyncio.sleep(1 / run.speed)
             await websocket.send_text(run.finished().model_dump_json())
             await websocket.close()
         except WebSocketDisconnect:
-            return  # the console navigated away; nothing to clean up
-        finally:
+            return  # the console went away mid-send: a reopened one can rejoin
+        finally:  # also when the handler is cancelled
+            session.watched = False
             listener.cancel()
 
     if static_dir is not None and static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=static_dir, html=True), name="console")
+        app.mount("/", ConsoleFiles(directory=static_dir, html=True), name="console")
     return app

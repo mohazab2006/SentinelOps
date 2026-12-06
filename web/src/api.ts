@@ -97,6 +97,8 @@ export interface ApprovalView {
 
 export interface RunStarted {
   type: "run_started";
+  /** Numbers the server's runs, so the console can say which one to forget. */
+  run_id: number;
   family: string;
   seed: number;
   agent: string;
@@ -160,8 +162,21 @@ export interface ErrorMessage {
   message: string;
 }
 
+/** Frames a rejoining console missed, oldest first. */
+export interface CatchUp {
+  type: "catch_up";
+  frames: TickFrame[];
+}
+
 export type LiveMessage =
-  Preparing | RunStarted | TickFrame | RunFinished | ErrorMessage | Notice | Playback;
+  | Preparing
+  | RunStarted
+  | TickFrame
+  | CatchUp
+  | RunFinished
+  | ErrorMessage
+  | Notice
+  | Playback;
 
 /** What the console sends during a run; each is applied before the next tick. */
 export type ConsoleMessage =
@@ -232,4 +247,10 @@ export function liveUrl(request: RunRequest): string {
     speed: String(request.speed),
   });
   return `${scheme}://${window.location.host}/ws/live?${query}`;
+}
+
+/** The socket that takes over the run the server kept when the last console went away. */
+export function rejoinUrl(): string {
+  const scheme = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${scheme}://${window.location.host}/ws/live?rejoin=true`;
 }

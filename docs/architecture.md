@@ -508,7 +508,8 @@ what the server sends; it never computes anything about the simulation.
 **Static data over HTTP.** `GET /api/topology` gives the sites and client
 regions with their coordinates for the globe, and `GET /api/options` the
 scenario families, agents, autonomy presets, chaos faults and the alert
-threshold. `GET /api/health` is a liveness check.
+threshold. `GET /api/health` is a liveness check. `GET /api/live` names the
+run a reopened page can rejoin (see below), if there is one.
 
 **A live run over a WebSocket.** Pressing **Start run** opens
 `/ws/live?family=crash&seed=100&agent=sentinel&preset=balanced`. The server
@@ -516,7 +517,7 @@ plays that scenario tick by tick under the preset's policy and sends:
 
 - `preparing` if the SentinelOps models are still being fitted (once per
   server start);
-- `run_started` with the family, seed, agent, preset and horizon;
+- `run_started` with a run number, the family, seed, agent, preset and horizon;
 - one `tick` frame per simulated tick: every site's telemetry with the
   detector's score and status (a site turns red only after its alert has
   persisted), the tick's events, the agent's incidents, the approval requests
@@ -534,6 +535,17 @@ deterministic given when each message arrives. A hold becomes a block rule in
 the run's policy (`policy/presets.py`), so the agent still diagnoses the held
 target but the environment stops any action on it, and the incident says
 which hold did.
+
+**Reloading the page.** The server keeps the latest run and every frame it
+has sent. If the page goes away (a reload, a crashed tab), the run stops where
+it was instead of ending; the reopened page asks `GET /api/live`, opens
+`/ws/live?rejoin=true`, and gets `run_started`, the frames so far in
+`catch_up` messages and the playback state, then the run carries on with its
+injected faults, holds and waiting approvals intact. **Stop run** tells the
+server to forget the run (`DELETE /api/live?run_id=N`), and starting a new
+run replaces it. Only one page streams a run at a time. The page itself is
+served with `Cache-Control: no-cache`, so a rebuilt console is picked up on
+the next load.
 
 **Replay.** The page keeps every `tick` frame it has received. Dragging the
 timeline or clicking a marker (an injected fault, a hold, an incident, a

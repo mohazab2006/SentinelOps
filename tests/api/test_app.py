@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,7 @@ def test_live_run_sends_start_every_tick_and_finish(client: TestClient) -> None:
     start, *ticks, finish = messages
     assert start == {
         "type": "run_started",
+        "run_id": 1,
         "family": "crash",
         "seed": 3,
         "agent": "noop",
@@ -164,6 +166,16 @@ def test_built_console_is_served_at_the_root(tmp_path: Path) -> None:
     client = TestClient(create_app(topology=TOPO, detector=_detector(), static_dir=tmp_path))
     assert "console" in client.get("/").text
     assert client.get("/api/health").status_code == 200  # API routes still win
+
+
+def test_the_console_page_is_never_cached_but_its_bundles_may_be(tmp_path: Path) -> None:
+    # A cached page kept running an old build after a rebuild (caught in a demo rehearsal).
+    (tmp_path / "index.html").write_text("<h1>console</h1>", encoding="utf-8")
+    (tmp_path / "app-1a2b.js").write_text("console.log(1)", encoding="utf-8")
+    client = TestClient(create_app(topology=TOPO, detector=_detector(), static_dir=tmp_path))
+    assert client.get("/").headers["cache-control"] == "no-cache"
+    assert client.get("/index.html").headers["cache-control"] == "no-cache"
+    assert "cache-control" not in client.get("/app-1a2b.js").headers
 
 
 def test_console_leaving_mid_run_ends_it_quietly(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,3 +505,156 @@ def test_leaving_while_paused_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> N
             pass
     # Leaving the block closed the socket; the server must not hang waiting for messages.
     assert client.get("/api/health").json()["status"] == "ok"
+
+
+# ------------------------------------------------------------------ rejoining
+
+
+def _kept(client: TestClient) -> dict[str, Any] | None:
+    """The run the server kept, once it has noticed the console left (on its next tick)."""
+    deadline = time.monotonic() + 5
+    while (body := client.get("/api/live").json()) is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return body
+
+
+def _calm_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(app_module, "DEFAULT_HORIZON", SHORT)
+    return TestClient(create_app(topology=TOPO, detector=_detector()))
+
+
+def test_nothing_is_kept_before_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _calm_client(monkeypatch)
+    assert client.get("/api/live").json() is None
+    with client.websocket_connect("/ws/live?rejoin=true") as ws:
+        assert json.loads(ws.receive_text()) == {"type": "error", "message": "no run to rejoin"}
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+
+
+def test_a_reopened_console_rejoins_the_run_where_it_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _calm_client(monkeypatch)
+    with client.websocket_connect("/ws/live?family=calm&seed=4&speed=50") as ws:
+        assert json.loads(ws.receive_text())["type"] == "run_started"
+        ws.send_text(json.dumps({"type": "inject", "kind": "crash", "target": "ott-1"}))
+        seen = [json.loads(ws.receive_text())["tick"] for _ in range(3)]
+    kept = _kept(client)
+    assert kept is not None and (kept["family"], kept["seed"]) == ("calm", 4)
+
+    with client.websocket_connect("/ws/live?rejoin=true") as ws:
+        assert json.loads(ws.receive_text()) == kept
+        caught = json.loads(ws.receive_text())
+        assert caught["type"] == "catch_up"
+        ticks = [frame["tick"] for frame in caught["frames"]]
+        assert ticks[: len(seen)] == seen and ticks == list(range(len(ticks)))
+        assert caught["frames"][-1]["chaos"][0]["target"] == "ott-1"  # the injection survived
+        assert json.loads(ws.receive_text()) == {"type": "playback", "paused": False, "speed": 50.0}
+        assert json.loads(ws.receive_text())["tick"] == ticks[-1] + 1  # the run goes on
+    assert _kept(client) is not None  # and is kept again when this console leaves
+
+
+def test_a_paused_run_is_kept_paused(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _calm_client(monkeypatch)
+    with client.websocket_connect("/ws/live?family=calm&speed=1000") as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({"type": "playback", "paused": True}))
+        while json.loads(ws.receive_text())["type"] == "tick":
+            pass
+    assert _kept(client) is not None
+    with client.websocket_connect("/ws/live?rejoin=true") as ws:
+        ws.receive_text()
+        message = json.loads(ws.receive_text())
+        while message["type"] == "catch_up":
+            message = json.loads(ws.receive_text())
+        assert message == {"type": "playback", "paused": True, "speed": 1000.0}
+
+
+def test_a_finished_run_is_kept_for_its_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module, "CATCH_UP_FRAMES", 7)  # several catch-up messages
+    client = _calm_client(monkeypatch)
+    played = _messages(client, "/ws/live?family=calm&speed=1000")
+    assert played[-1]["type"] == "run_finished"
+    rejoined = _messages(client, "/ws/live?rejoin=true")
+    chunks = [m for m in rejoined if m["type"] == "catch_up"]
+    assert all(len(c["frames"]) <= 7 for c in chunks) and len(chunks) > 1
+    replayed = [frame for chunk in chunks for frame in chunk["frames"]]
+    assert replayed == [m for m in played if m["type"] == "tick"]
+    assert rejoined[-1] == played[-1]
+
+
+def test_a_new_run_drops_the_kept_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _calm_client(monkeypatch)
+    _messages(client, "/ws/live?family=calm&speed=1000")
+    assert _kept(client)["seed"] == 0  # type: ignore[index]
+    with client.websocket_connect("/ws/live?family=calm&seed=9&speed=1000") as ws:
+        assert json.loads(ws.receive_text())["seed"] == 9
+        assert client.get("/api/live").json() is None  # dropped as soon as the new run starts
+
+
+def test_a_new_run_drops_the_kept_one_even_while_its_models_are_fitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module, "default_models", lambda: time.sleep(0.5) or _models())
+    client = _calm_client(monkeypatch)
+    _messages(client, "/ws/live?family=calm&speed=1000")
+    assert _kept(client) is not None
+    with client.websocket_connect("/ws/live?family=calm&agent=sentinel&speed=1000") as ws:
+        assert json.loads(ws.receive_text())["type"] == "preparing"
+        assert client.get("/api/live").json() is None  # a reload now must not bring the old one
+
+
+def test_a_stopped_run_is_forgotten_but_only_by_its_own_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _calm_client(monkeypatch)
+    with client.websocket_connect("/ws/live?family=calm&speed=50") as ws:
+        run_id = json.loads(ws.receive_text())["run_id"]
+        ws.receive_text()
+    assert _kept(client) is not None
+    assert client.delete(f"/api/live?run_id={run_id + 1}").status_code == 204
+    assert client.get("/api/live").json() is not None  # another run's id: kept
+    assert client.delete(f"/api/live?run_id={run_id}").status_code == 204
+    assert client.get("/api/live").json() is None
+
+
+def test_a_console_that_left_during_the_fit_leaves_no_run_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module, "default_models", lambda: time.sleep(0.5) or _models())
+    client = _calm_client(monkeypatch)
+    with client.websocket_connect("/ws/live?family=calm&agent=sentinel&speed=1000") as ws:
+        assert json.loads(ws.receive_text())["type"] == "preparing"
+    time.sleep(1.0)  # the fit has finished by now
+    assert client.get("/api/live").json() is None
+
+
+def test_a_waiting_approval_can_be_answered_after_rejoining(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module, "generate", _crash_scenario)
+    client = TestClient(create_app(topology=TOPO, detector=_detector()))
+    url = "/ws/live?family=crash&agent=rules&preset=conservative&speed=1000"
+    with client.websocket_connect(url) as ws:
+        ws.receive_text()
+        while not (message := json.loads(ws.receive_text()))["approvals"]:
+            pass
+        ws.send_text(json.dumps({"type": "playback", "paused": True}))  # stop it running away
+        request_id = message["approvals"][0]["request_id"]
+    assert _kept(client) is not None
+
+    with client.websocket_connect("/ws/live?rejoin=true") as ws:
+        ws.receive_text()
+        message = json.loads(ws.receive_text())
+        while message["type"] == "catch_up":
+            last = message["frames"][-1]
+            message = json.loads(ws.receive_text())
+        assert [a["request_id"] for a in last["approvals"]] == [request_id]  # still waiting
+        ws.send_text(json.dumps({"type": "decide", "request_id": request_id, "approve": True}))
+        ws.send_text(json.dumps({"type": "playback", "paused": False}))
+        statuses = []
+        while (message := json.loads(ws.receive_text()))["type"] != "run_finished":
+            if message["type"] == "tick":
+                statuses += [e["status"] for e in message["events"] if e["event"] == "action"]
+    assert statuses[:2] == ["approved", "running"]
