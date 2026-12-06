@@ -276,3 +276,47 @@ def test_compare_help_shows_a_plain_percent_sign(capsys: pytest.CaptureFixture[s
         cli.main(["compare", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())  # undo argparse's line wrapping
     assert "95% bootstrap confidence interval" in help_text
+
+
+def test_incident_replays_each_agent_and_draws_the_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from sentinelops.eval.incident_data import record_incident as real
+
+    replayed: list[str] = []
+
+    def fake(scenario: Any, agent: Any, topology: Any) -> Any:
+        replayed.append(agent.name)
+        assert (scenario.family, scenario.seed) == ("crash", 100)
+        return real(scenario, agent, topology)
+
+    monkeypatch.setattr(cli, "record_incident", fake)
+    argv = ["incident", "crash", "100", "--agents", "noop", "rules", "noop"]
+    assert cli.main([*argv, "--out", str(tmp_path)]) == 0
+    assert replayed == ["noop", "rules"]  # in order, each once
+    printed = capsys.readouterr().out.split()
+    assert [Path(p).relative_to(tmp_path).as_posix() for p in printed] == [
+        "figures/incident-crash-100.png",
+        "figures/incident-crash-100.pdf",
+        "tables/incident-crash-100.txt",
+    ]
+    table = Path(printed[-1]).read_text(encoding="utf-8")
+    assert "restart yyz-1, succeeded" in table
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["crash", "1000"], "pass --final"),
+        (["crash", "5"], "seed 5 is not in the tune or test split"),
+        (["crash", "100", "--agents", "nope"], "invalid choice: 'nope'"),
+        (["nope", "100"], "invalid choice: 'nope'"),
+    ],
+)
+def test_incident_refuses_bad_arguments(
+    args: list[str], problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["incident", *args])
+    assert exit_info.value.code == 2
+    assert problem in capsys.readouterr().err

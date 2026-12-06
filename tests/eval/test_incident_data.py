@@ -6,6 +6,7 @@ import dataclasses
 import json
 import math
 from collections.abc import Sequence
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,13 +16,16 @@ from sentinelops.eval.incident_data import (
     IncidentSeries,
     Marker,
     Recorder,
+    _markers,
     incident_series,
+    record_incident,
 )
 from sentinelops.policy.presets import build_policy
 from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario, generate
 from sentinelops.sim.actions import ROUTING_CONVERGENCE_TICKS, Action, ActionKind
 from sentinelops.sim.env import DnsEnv
+from sentinelops.sim.events import EventLog
 from sentinelops.sim.faults import Fault, FaultKind
 from sentinelops.sim.telemetry import Observation
 from sentinelops.sim.topology import ServerId, SiteId, default_topology
@@ -186,17 +190,28 @@ def test_different_agents_share_the_window(
     assert during_rules < during_noop
 
 
-def test_markers_hold_faults_and_final_action_statuses(
+def test_markers_hold_faults_action_requests_and_final_statuses(
     crash_rules: IncidentSeries, outage_rules: IncidentSeries
 ) -> None:
-    assert crash_rules.markers == (
+    requested = [m for m in crash_rules.markers if m.kind == "action_requested"]
+    assert [m.label for m in requested] == ["restart yyz-1 requested"]
+    assert 760 < requested[0].tick < 808
+    assert [m for m in crash_rules.markers if m.kind != "action_requested"] == [
         Marker(760, "fault_started", "crash on yyz-1 started"),
         Marker(808, "fault_cleared", "crash on yyz-1 cleared"),
         Marker(808, "action", "restart yyz-1: succeeded"),
-    )
+    ]
     ticks = [m.tick for m in outage_rules.markers]
     assert ticks == sorted(ticks)
     assert "running" not in " ".join(m.label for m in outage_rules.markers)
+    finals = sum(m.kind == "action" for m in outage_rules.markers)
+    assert sum(m.kind == "action_requested" for m in outage_rules.markers) == finals
+
+
+def test_record_incident_runs_and_cuts_in_one_step(crash_rules: IncidentSeries) -> None:
+    assert record_incident(CRASH, make_agent("rules"), TOPOLOGY) == crash_rules
+    with pytest.raises(ValueError, match="no faults"):
+        record_incident(Scenario("crash", 1, 600, ()), NoOpAgent(), TOPOLOGY)
 
 
 def test_markers_include_a_fault_that_ends_by_itself() -> None:
@@ -295,3 +310,21 @@ def test_scenario_without_faults_is_rejected() -> None:
     recorder, env = recorded(empty)
     with pytest.raises(ValueError, match="no faults"):
         incident_series(empty, env, recorder.observations, "noop", TOPOLOGY)
+
+
+def test_an_action_open_when_the_window_starts_is_requested_at_the_start() -> None:
+    log = EventLog()
+    log.append(10, "action", action_id=1, kind="restart", target="yyz-1", status="running")
+    log.append(20, "action", action_id=1, kind="restart", target="yyz-1", status="succeeded")
+    log.append(30, "action", action_id=2, kind="withdraw", target="yyz", status="pending_approval")
+    log.append(70, "action", action_id=2, kind="withdraw", target="yyz", status="approved")
+    log.append(70, "action", action_id=2, kind="withdraw", target="yyz", status="running")
+    log.append(80, "action", action_id=2, kind="withdraw", target="yyz", status="succeeded")
+    log.append(90, "action", action_id=3, kind="restore", target="yyz", status="running")
+    env = SimpleNamespace(events=log)
+    markers = _markers(CRASH, env, 50, 100)  # type: ignore[arg-type]
+    assert markers == (
+        Marker(50, "action_requested", "withdraw yyz requested"),  # open at 50, not at 70
+        Marker(80, "action", "withdraw yyz: succeeded"),
+        Marker(90, "action_requested", "restore yyz requested"),
+    )  # the restart ended before the window: nothing of it shows

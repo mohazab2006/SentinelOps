@@ -10,6 +10,8 @@ Subcommands:
   labelled tune-split runs.
 * ``experiment`` — run the report's experiments, save their runs, and draw
   every figure and table from them.
+* ``incident`` — replay one scenario with several agents and draw how each
+  handled its incident.
 * ``serve`` — start the operations console API (and the built web console).
 
 More subcommands (replay) are added as they are built.
@@ -34,8 +36,9 @@ from sentinelops.eval.experiments import (
     run_experiments,
     save_runs,
 )
-from sentinelops.eval.figures import FIGURES
+from sentinelops.eval.figures import FIGURES, draw_incident
 from sentinelops.eval.harness import AGENTS, RunResult, make_agent, simulate, summarize
+from sentinelops.eval.incident_data import record_incident
 from sentinelops.eval.report import (
     detection_report,
     diagnosis_report,
@@ -250,6 +253,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="allow the held-out test split (for the final results only)",
     )
     experiment.set_defaults(subparser=experiment)
+
+    incident = commands.add_parser(
+        "incident",
+        help="draw how each agent handled one scenario's incident",
+        description=(
+            "Replay one scenario with each agent and draw its incident: the share of "
+            "legitimate queries failed over time, and every action each agent took "
+            "(OUT/figures, PNG and PDF; numbers in OUT/tables)."
+        ),
+    )
+    incident.add_argument("family", choices=FAMILIES, help="scenario family")
+    incident.add_argument("seed", type=int, help="scenario seed (tune split, or test with --final)")
+    incident.add_argument(
+        "--agents",
+        nargs="+",
+        choices=list(AGENTS),
+        default=["noop", "rules", "sentinel"],
+        metavar="AGENT",
+        help="agents to compare, in drawing order (default: noop rules sentinel)",
+    )
+    incident.add_argument(
+        "--out", type=Path, metavar="DIR", help="output folder (default: results/SPLIT)"
+    )
+    incident.add_argument(
+        "--final",
+        action="store_true",
+        help="allow a seed of the held-out test split (for the final results only)",
+    )
+    incident.set_defaults(subparser=incident)
 
     serve = commands.add_parser(
         "serve",
@@ -471,6 +503,35 @@ def _experiment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _incident(args: argparse.Namespace) -> int:
+    """Execute the ``incident`` subcommand."""
+    parser: argparse.ArgumentParser = args.subparser
+    split = split_of(args.seed)
+    if split is Split.TEST and not args.final:
+        parser.error("the test split is held out; pass --final to use it for the final results")
+    if split is not Split.TUNE and split is not Split.TEST:
+        parser.error(
+            f"seed {args.seed} is not in the tune or test split (the models learn from train)"
+        )
+    agents = list(dict.fromkeys(args.agents))
+    try:
+        made = [make_agent(name) for name in agents]  # fail fast if one is unavailable
+    except ValueError as error:
+        parser.error(str(error))
+    topology = default_topology()
+    scenario = generate(args.family, args.seed, topology)
+    if not scenario.faults:
+        parser.error(f"{args.family} seed {args.seed} has no fault to draw")
+    out: Path = args.out if args.out is not None else Path("results") / split
+    series = []
+    for name, agent in zip(agents, made, strict=True):
+        print(f"replaying {args.family} {args.seed} with {name} ...", file=sys.stderr, flush=True)
+        series.append(record_incident(scenario, agent, topology))
+    for path in draw_incident(series, out):
+        print(path.as_posix())
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     """Execute the ``serve`` subcommand."""
     import uvicorn
@@ -509,6 +570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _report_detection(args)
     if args.command == "experiment":
         return _experiment(args)
+    if args.command == "incident":
+        return _incident(args)
     if args.command == "serve":
         return _serve(args)
     parser.print_help()

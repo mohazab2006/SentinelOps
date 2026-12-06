@@ -86,6 +86,7 @@ each.
 
 - [x] ~~M5.1 Fresh-clone reproducibility check ([#34](https://github.com/mohazab2006/SentinelOps/issues/34))~~ — Mohamed · Dec 5
 - [x] ~~M5.2 Server-level maintenance holds ([#38](https://github.com/mohazab2006/SentinelOps/issues/38))~~ — Mohamed · Dec 5
+- [x] ~~M5.3 Incident figure: one scenario as each agent handled it ([#39](https://github.com/mohazab2006/SentinelOps/issues/39))~~ — Mohamed · Dec 6
 - [x] ~~Y5.1 Documentation and quickstart ([#33](https://github.com/mohazab2006/SentinelOps/issues/33))~~ — Yassin · Dec 5
 
 ---

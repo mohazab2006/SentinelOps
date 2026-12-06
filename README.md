@@ -252,6 +252,22 @@ run only some (`headline`, `stress`, `ablations`, `presets`), and add
 `--replot` to redraw from the saved runs without running anything. The whole
 tune split takes a few hours on a 12-core machine; `--seeds 100-119` halves it.
 
+To see *how* the agents differ on one incident, replay a single scenario with
+each of them:
+
+```bash
+uv run sentinelops incident hardware 100
+```
+
+This draws the share of legitimate queries failed over time for no agent, the
+rules baseline and SentinelOps, with every action each one took below it
+(`results/tune/figures/incident-hardware-100.png` and `.pdf`), and lists the
+numbers and actions in `results/tune/tables/incident-hardware-100.txt`. In this
+one the rules baseline restarts the broken server twice, withdraws London and
+rate-limits Paris, failing 6.1% of queries; SentinelOps asks for a repair 17
+seconds in and fails 0.9%. `--agents` picks other agents. It takes about a
+minute and a half, most of it fitting the SentinelOps models.
+
 ## Development
 
 ```bash

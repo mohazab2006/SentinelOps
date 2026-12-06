@@ -15,15 +15,18 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import matplotlib as mpl
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
+from matplotlib.ticker import MaxNLocator
 
 from sentinelops.eval.experiments import EXPERIMENTS, ExperimentRun
 from sentinelops.eval.harness import RunResult
+from sentinelops.eval.incident_data import IncidentSeries
 from sentinelops.eval.presets import (
     DEFAULT_APPROVAL_DELAY,
     PresetRun,
@@ -43,6 +46,7 @@ COLORS: Mapping[str, str] = {
     "rules": "#f47230",
     "fixed_probes": "#00b894",
     "local_forecast": "#f2a600",
+    "noop": "#8c8c8c",
 }
 """One colour per agent, the same in every figure (validated for colour-blind readers)."""
 
@@ -51,6 +55,7 @@ MARKERS: Mapping[str, str] = {
     "rules": "s",
     "fixed_probes": "D",
     "local_forecast": "^",
+    "noop": "v",
 }
 """One marker shape per agent, so agents differ by more than colour."""
 
@@ -59,6 +64,7 @@ LABELS: Mapping[str, str] = {
     "rules": "Rules baseline",
     "fixed_probes": "Fixed probe order",
     "local_forecast": "Site-local forecast",
+    "noop": "No agent",
 }
 """How each agent is named in figures."""
 
@@ -322,6 +328,275 @@ def draw_presets(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
     table = format_presets(summaries)
     note = f"scripted operator answers every approval after {DEFAULT_APPROVAL_DELAY} s"
     return [*paths, _table(out, "presets", f"{note}\n{table}")]
+
+
+SMOOTHING_TICKS = 15
+"""Width of the centred moving mean the incident figure draws failure rates with."""
+
+
+def _smoothed(values: Sequence[float], width: int = SMOOTHING_TICKS) -> list[float]:
+    """Centred moving mean; near the ends it averages over the ticks that exist."""
+    half = width // 2
+    out = []
+    for i in range(len(values)):
+        window = values[max(0, i - half) : i + half + 1]
+        out.append(sum(window) / len(window))
+    return out
+
+
+class _Action(NamedTuple):
+    """One action of an incident window, for drawing."""
+
+    begin: int
+    """Tick it was requested (the window's start if that was earlier)."""
+    end: int | None
+    """Tick it ended; ``None`` if it was still running at the window's end."""
+    what: str
+    """E.g. ``"restart lon-2"``."""
+    status: str
+    """Final status, or ``"running"``."""
+
+
+def _actions(series: IncidentSeries) -> list[_Action]:
+    """Every action in the window, paired from its request and final markers, in request order."""
+    out: list[_Action] = []
+    for m in series.markers:
+        if m.kind == "action_requested":
+            out.append(_Action(m.tick, None, m.label.removesuffix(" requested"), "running"))
+        elif m.kind == "action":
+            what, _, status = m.label.rpartition(": ")
+            for i, action in enumerate(out):
+                if action.what == what and action.end is None:
+                    out[i] = action._replace(end=m.tick, status=status)
+                    break
+            else:
+                out.append(_Action(series.start, m.tick, what, status))
+    return out
+
+
+def _lanes(actions: Sequence[_Action], last: int, label_ticks: float) -> list[int]:
+    """A lane per action, so no two actions or labels in one lane overlap.
+
+    An action takes up its line and its label, which starts at its request
+    and is ``label_ticks`` wide per character.
+    """
+    free: list[float] = []  # per lane, the first tick it is free again
+    lanes = []
+    for a in actions:
+        reach = max(a.end if a.end is not None else last, a.begin + label_ticks * len(a.what))
+        lane = next((i for i, f in enumerate(free) if f <= a.begin), len(free))
+        if lane == len(free):
+            free.append(0.0)
+        free[lane] = reach + 4 * label_ticks
+        lanes.append(lane)
+    return lanes
+
+
+def _pct(share: float | None) -> str:
+    return "—" if share is None else f"{share:.2%}"
+
+
+def _onset(series: IncidentSeries) -> int:
+    """Tick the first fault in the window started (the window is built around it)."""
+    return next(m.tick for m in series.markers if m.kind == "fault_started")
+
+
+def incident_table(series: Sequence[IncidentSeries]) -> str:
+    """The incident figure's numbers: failure share per phase, every action, the faults."""
+    first = series[0]
+    onset = _onset(first)
+
+    def at(tick: int) -> str:
+        return f"{tick - onset:+d} s"
+
+    lines = [
+        f"incident {first.family} seed {first.seed}, focus site {first.site}, "
+        f"ticks {first.start}-{first.end - 1}, fault onset at tick {onset}",
+        "share of legitimate queries failed (ground truth); times are seconds after the onset",
+        "",
+        f"{'agent':<22}{'before':>9}{'during':>9}{'after':>9}  recovered",
+    ]
+    for s in series:
+        recovered = "—" if s.recovered is None else at(s.recovered)
+        lines.append(
+            f"{LABELS.get(s.agent, s.agent):<22}{_pct(s.phases['before']):>9}"
+            f"{_pct(s.phases['during']):>9}{_pct(s.phases['after']):>9}  {recovered}"
+        )
+    lines += ["", "actions (requested to ended)"]
+    for s in series:
+        lines.append(f"{LABELS.get(s.agent, s.agent)}:")
+        for a in _actions(s):
+            ended = "still running at the end" if a.end is None else f"to {at(a.end)}"
+            lines.append(f"  {at(a.begin)} {ended}: {a.what}, {a.status}")
+        if not _actions(s):
+            lines.append("  no actions")
+    natural = ("fault_started", "fault_ended")  # a cleared fault is the agent's doing
+    events = {(m.tick, m.label) for s in series for m in s.markers if m.kind in natural}
+    faults = [f"{at(tick)} {label}" for tick, label in sorted(events)]
+    lines += ["", f"faults: {'; '.join(faults)}"]
+    return "\n".join(lines)
+
+
+_LANE = 0.5
+"""Height of one action lane in the incident figure, in the strip's y units."""
+
+
+def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
+    """One incident as each agent handled it: failures over time, and what each agent did.
+
+    The top panel shows the share of legitimate queries failed per tick (a
+    centred :data:`SMOOTHING_TICKS`-second mean), with the fault's time shaded.
+    Below it, each agent's block shows when the focus site was withdrawn and
+    each action as a line from its request to its end: a filled dot for one
+    that succeeded, a cross for one that failed, was blocked or was rejected,
+    and no end mark for one still running. Overlapping actions get lanes of
+    their own.
+
+    Args:
+        series: The same scenario's incident for each agent (same window), in
+            the order to draw them.
+        out: Output folder; files go to ``figures/`` and ``tables/`` under it.
+
+    Returns:
+        The PNG, the PDF and the table.
+
+    Raises:
+        ValueError: If ``series`` is empty or the series are not one window.
+    """
+    if not series:
+        raise ValueError("no incident series to draw")
+    first = series[0]
+    if any(
+        (s.family, s.seed, s.start, s.end) != (first.family, first.seed, first.start, first.end)
+        for s in series
+    ):
+        raise ValueError("the series are not the same incident window")
+    onset = _onset(first)
+    seconds = [t - onset for t in first.ticks]
+    name = f"incident-{first.family}-{first.seed}"
+    # A fault an agent cleared never ends by itself in that run, so look at every run.
+    fault_ends = [m.tick for s in series for m in s.markers if m.kind == "fault_ended"]
+    fault_end = min(fault_ends) - onset if fault_ends else seconds[-1]
+    label_ticks = len(seconds) / 105  # about one character of 7-pt text on this axis
+    blocks = []  # per agent: its actions, their lanes, and the block's top y
+    y = 0.0
+    for s in series:
+        actions = _actions(s)
+        lanes = _lanes(actions, first.end - 1, label_ticks)
+        blocks.append((actions, lanes, y))
+        y += _LANE * max(1, max(lanes, default=0) + 1) + 0.3
+    strip = y - 0.3
+    with mpl.rc_context(_STYLE):
+        fig = Figure(figsize=(7.0, 3.3 + 0.36 * strip), layout="constrained")
+        top, bottom = fig.subplots(2, 1, sharex=True, height_ratios=[2.6, 0.36 * strip])
+        top.axvspan(0, fault_end, color="#f1f1f1", lw=0, zorder=0)
+        started = next(m.label for m in first.markers if m.kind == "fault_started")
+        top.annotate(
+            started.removesuffix(" started"),
+            (0, 1.0),
+            xycoords=("data", "axes fraction"),
+            xytext=(4, -4),
+            textcoords="offset points",
+            va="top",
+            color=_MUTED,
+            fontsize=8,
+        )
+        for s in series:
+            noop = s.agent == "noop"
+            top.plot(
+                seconds,
+                [100 * v for v in _smoothed(s.failure_rate)],
+                color=COLORS.get(s.agent, _MUTED),
+                lw=1.4 if noop else 2,
+                ls="--" if noop else "-",
+                label=LABELS.get(s.agent, s.agent),
+                zorder=4 if noop else 3,  # dashed on top, so it shows where lines coincide
+            )
+        top.set_ylim(bottom=0)
+        top.yaxis.set_major_locator(MaxNLocator(5, integer=True))
+        top.set_ylabel(f"queries failed (%, {SMOOTHING_TICKS}-s mean)")
+        top.grid(axis="y", color=_GRID, lw=0.8)
+        top.set_axisbelow(True)
+        top.set_title(
+            f"One {first.family.replace('_', ' ')} incident (seed {first.seed}), "
+            "handled by each agent",
+            loc="left",
+        )
+        centres = []
+        for s, (actions, lanes, block) in zip(series, blocks, strict=True):
+            colour = COLORS.get(s.agent, _MUTED)
+            height = _LANE * max(1, max(lanes, default=0) + 1)
+            centres.append(block + height / 2)
+            withdrawn = [x for x, up in zip(seconds, s.site_announced, strict=True) if not up]
+            if withdrawn:
+                bottom.broken_barh(
+                    _runs(withdrawn), (block, height), color=colour, alpha=0.15, lw=0
+                )
+            if not actions:
+                bottom.text(
+                    0, block + height / 2, "no actions", va="center", color=_MUTED, fontsize=7
+                )
+            for a, lane in zip(actions, lanes, strict=True):
+                row = block + _LANE * (lane + 0.62)
+                x0, x1 = a.begin - onset, (a.end if a.end is not None else first.end - 1) - onset
+                bottom.plot([x0, x1], [row, row], color=colour, lw=1.5, zorder=2)
+                bottom.plot(x0, row, marker="|", ms=6, mew=1.5, color=colour, zorder=3)
+                if a.end is not None:
+                    ok = a.status == "succeeded"
+                    bottom.plot(
+                        x1,
+                        row,
+                        marker="o" if ok else "X",
+                        ms=6,
+                        color=colour,
+                        mfc=colour if ok else "white",
+                        mew=1.4,
+                        zorder=3,
+                    )
+                bottom.annotate(
+                    a.what.replace("_", " "),
+                    (x0, row),
+                    xytext=(0, 3.5),
+                    textcoords="offset points",
+                    va="bottom",
+                    color=_INK,
+                    fontsize=7,
+                )
+        bottom.set_yticks(centres, [LABELS.get(s.agent, s.agent) for s in series])
+        bottom.set_ylim(strip, 0)
+        bottom.tick_params(axis="y", length=0)
+        bottom.spines["left"].set_visible(False)
+        bottom.set_xlabel("seconds after the fault began")
+        handles = [
+            *top.get_lines(),
+            Line2D([], [], ls="", marker="o", ms=6, color=_MUTED, label="action succeeded"),
+            Line2D(
+                [],
+                [],
+                ls="",
+                marker="X",
+                ms=6,
+                color=_MUTED,
+                mfc="white",
+                mew=1.4,
+                label="action failed, blocked or rejected",
+            ),
+            Patch(color=_MUTED, alpha=0.15, lw=0, label=f"{first.site} withdrawn"),
+        ]
+        fig.legend(handles=handles, loc="outside lower center", ncol=3)
+        paths = _save(fig, out, name)
+    return [*paths, _table(out, name, incident_table(series))]
+
+
+def _runs(xs: Sequence[int]) -> list[tuple[int, int]]:
+    """Consecutive integers as ``(start, length)`` spans, for ``broken_barh``."""
+    spans: list[tuple[int, int]] = []
+    for x in xs:
+        if spans and spans[-1][0] + spans[-1][1] == x:
+            spans[-1] = (spans[-1][0], spans[-1][1] + 1)
+        else:
+            spans.append((x, 1))
+    return spans
 
 
 FIGURES: Mapping[str, Callable[[Sequence[ExperimentRun], Path], list[Path]]] = {

@@ -21,8 +21,8 @@ from sentinelops.agent.sentinel import SentinelAgent, SentinelModels
 from sentinelops.api.schemas import Evaluation, EvaluationRow, EvaluationSection, PresetRow
 from sentinelops.eval.experiments import EXPERIMENTS, ExperimentRun, load_runs
 from sentinelops.eval.figures import results
-from sentinelops.eval.harness import make_agent, simulate
-from sentinelops.eval.incident_data import Recorder, incident_series
+from sentinelops.eval.harness import make_agent
+from sentinelops.eval.incident_data import record_incident
 from sentinelops.eval.stats import PairedDifference, compare
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.topology import Topology
@@ -117,8 +117,5 @@ def compare_agents(
     out = []
     for name in agents:
         agent = SentinelAgent(models) if name == "sentinel" else make_agent(name)
-        recorder = Recorder(agent)
-        env = simulate(scenario, recorder, topology)
-        series = incident_series(scenario, env, recorder.observations, name, topology)
-        out.append(series.to_data())
+        out.append(record_incident(scenario, agent, topology).to_data())
     return out

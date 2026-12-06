@@ -142,7 +142,7 @@ soon after a fix is not given the same fix again.
 
 All code lives in the `sentinelops` package under `src/`; `cli.py` is the
 `sentinelops` command line (`run`, `report-detection`, `compare`,
-`experiment`, `serve`).
+`experiment`, `incident`, `serve`).
 
 | Package | Modules | Responsibility | Owner |
 |---|---|---|---|
@@ -491,6 +491,13 @@ answers after two minutes (`presets`). An episode shared by two experiments is
 run once. The runs are saved as JSON in `results/SPLIT/runs`, so `--replot`
 redraws the figures (PNG and PDF) and the text tables, which list every number
 a figure shows, without running anything again.
+
+`sentinelops incident FAMILY SEED` draws one scenario's incident instead of a
+comparison over many: it replays the scenario with no agent, the rules and
+SentinelOps, records each run with `eval/incident_data.py` (which also notes
+when each action was requested, not only how it ended) and draws the share of
+legitimate queries failed over time above each agent's actions, with a text
+table of the same numbers (`eval/figures.py`, `draw_incident`).
 
 ## The operations console
 

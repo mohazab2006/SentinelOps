@@ -13,6 +13,8 @@ each observation. Run it through the harness as usual::
     env = simulate(scenario, recorder, topology)
     series = incident_series(scenario, env, recorder.observations, "rules", topology)
 
+:func:`record_incident` does both steps with the default window.
+
 The harness hands the agent the observations of ticks ``0 … horizon - 2``; the
 last tick's observation is never passed to ``act``, so a recorded run has
 ``horizon - 1`` observations. If the window reaches the last tick, the observed
@@ -37,6 +39,7 @@ from types import MappingProxyType
 
 from sentinelops.agent.base import Agent, PolicyAware
 from sentinelops.eval.dataset import affected_sites
+from sentinelops.eval.harness import simulate
 from sentinelops.policy.rules import RuleSet
 from sentinelops.scenarios import Scenario
 from sentinelops.sim.actions import Action, ActionStatus
@@ -48,7 +51,7 @@ from sentinelops.sim.topology import SiteId, Topology
 FINAL_STATUSES = frozenset(
     {ActionStatus.SUCCEEDED, ActionStatus.FAILED, ActionStatus.BLOCKED, ActionStatus.REJECTED}
 )
-"""Action statuses that end an action; only these become markers."""
+"""Action statuses that end an action; these become ``action`` markers."""
 
 
 class Recorder:
@@ -93,7 +96,9 @@ class Marker:
 
     Attributes:
         tick: When it happened.
-        kind: ``fault_started``, ``fault_ended``, ``fault_cleared`` or ``action``.
+        kind: ``fault_started``, ``fault_ended``, ``fault_cleared``,
+            ``action_requested`` (the action's first event) or ``action``
+            (its final status).
         label: Short readable text, e.g. ``"restart yyz-1: succeeded"``.
     """
 
@@ -119,7 +124,8 @@ class IncidentSeries:
         site_qps: Observed queries per second of every site.
         site_latency: Observed p95 latency at the focus site, in ms.
         site_announced: Whether the focus site is announced.
-        markers: Fault and final action events in the window, sorted by tick.
+        markers: Fault events, action requests and final action statuses
+            in the window, sorted by tick.
         phases: Failure share ``"before"`` the onset, ``"during"`` the
             incident and ``"after"`` recovery; ``None`` for a phase with no ticks.
         recovered: Tick when the last fault in the window ended or was
@@ -161,6 +167,19 @@ class IncidentSeries:
         }
 
 
+def record_incident(scenario: Scenario, agent: Agent, topology: Topology) -> IncidentSeries:
+    """Run ``agent`` on ``scenario`` and cut out its incident with the default window.
+
+    Raises:
+        ValueError: If the scenario has no faults.
+    """
+    if not scenario.faults:
+        raise ValueError("the scenario has no faults")
+    recorder = Recorder(agent)
+    env = simulate(scenario, recorder, topology)
+    return incident_series(scenario, env, recorder.observations, agent.name, topology)
+
+
 def _clean(value: float | None) -> float | None:
     """A float for JSON: ``NaN`` becomes ``None``."""
     if value is None or math.isnan(value):
@@ -169,12 +188,25 @@ def _clean(value: float | None) -> float | None:
 
 
 def _markers(scenario: Scenario, env: DnsEnv, start: int, end: int) -> tuple[Marker, ...]:
-    """Fault events and final action statuses inside ``[start, end)``, in log order."""
-    markers = []
+    """Fault events, action requests and final action statuses in ``[start, end)``, in log order."""
+    ended: dict[object, int] = {}  # action id -> tick of its final status
     for event in env.events:
-        if not start <= event.tick < end:
+        if event.name == "action" and event.data["status"] in FINAL_STATUSES:
+            ended.setdefault(event.data["action_id"], event.tick)
+    markers = []
+    requested: set[object] = set()  # actions whose first event has been seen
+    for event in env.events:
+        if event.tick >= end:
             continue
         data = event.data
+        if event.name == "action" and data["action_id"] not in requested:
+            requested.add(data["action_id"])
+            # One still open when the window starts is drawn as requested at the start.
+            if ended.get(data["action_id"], end) >= start:
+                label = f"{data['kind']} {data['target']} requested"
+                markers.append(Marker(max(event.tick, start), "action_requested", label))
+        if event.tick < start:
+            continue
         if event.name in ("fault_started", "fault_ended", "fault_cleared"):
             fault = scenario.faults[int(data["fault"])]  # type: ignore[arg-type]
             what = f"{fault.kind} on {fault.target}"

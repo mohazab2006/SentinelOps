@@ -110,6 +110,12 @@ jobs:
             --workers 2 --out "$RUNNER_TEMP/quickstart"
           test -f "$RUNNER_TEMP/quickstart/figures/headline.png"
 
+      - name: Draw one incident as each agent handled it
+        run: |
+          uv run sentinelops incident hardware 100 --out "$RUNNER_TEMP/quickstart"
+          test -f "$RUNNER_TEMP/quickstart/figures/incident-hardware-100.png"
+          grep -q "SentinelOps:" "$RUNNER_TEMP/quickstart/tables/incident-hardware-100.txt"
+
       - name: Set up Node
         uses: actions/setup-node@v7.1.0
         with:
