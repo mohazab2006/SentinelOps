@@ -55,8 +55,8 @@ def test_every_experiment_runs_its_agents_on_every_condition_and_scenario() -> N
     assert listed[:4] == [
         Episode("none", "crash", 100, "sentinel"),
         Episode("none", "crash", 100, "rules"),
+        Episode("none", "crash", 100, "rules_tuned"),
         Episode("none", "crash", 101, "sentinel"),
-        Episode("none", "crash", 101, "rules"),
     ]
     assert all(e.preset for e in episodes(EXPERIMENTS["presets"], ["crash"], [100]))
     assert EXPERIMENTS["presets"].conditions == tuple(Preset)
@@ -89,14 +89,15 @@ def test_shared_episodes_run_once_and_each_experiment_is_reported_when_done(
         done=lambda name, runs: finished.append(name),
     )
     assert finished == ["headline", "stress", "ablations"]
-    assert [len(batch) for batch in batches] == [4, 12, 4]  # "none" runs are reused
-    assert not {e.condition for e in batches[1]} & {"none"}
+    assert [len(batch) for batch in batches] == [4, 20, 4]  # "none" runs are reused
+    assert {e.agent for e in batches[1] if e.condition == "none"} == {"rules_tuned"}
     assert {e.agent for e in batches[2]} == {"fixed_probes", "local_forecast"}
     batches.clear()
     run_experiments(["headline", "headline"], ["crash"], [100])
     assert [len(batch) for batch in batches] == [2, 0]  # all reused: nothing left to run
     headline = [run.result for run in out["headline"]]
-    assert [run.result for run in out["stress"] if run.condition == "none"] == headline
+    stress_none = [r.result for r in out["stress"] if r.condition == "none"]
+    assert [r for r in stress_none if r.agent != "rules_tuned"] == headline
     sentinel = [r for r in headline if r.agent == "sentinel"]
     assert [run.result for run in out["ablations"] if run.result.agent == "sentinel"] == sentinel
     with pytest.raises(ValueError, match="unknown experiment"):

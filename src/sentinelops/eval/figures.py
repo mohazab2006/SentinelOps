@@ -221,30 +221,44 @@ def draw_headline(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
 
 
 def draw_stress(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
-    """SentinelOps minus rules over every family, under each stress variant."""
+    """SentinelOps minus each runbook over every family, under each stress variant.
+
+    The hand-set and the tuned runbook face the same stressed scenarios, so the
+    stress comparison is made against the strongest baseline too.
+    """
     conditions = EXPERIMENTS["stress"].conditions
-    by_variant = {c: compare(results(runs, c), "sentinel", "rules") for c in conditions}
-    rows = [(c, d[ALL_FAMILIES]) for c, d in by_variant.items()]
+    baselines = ("rules", "rules_tuned")
+    by_baseline = {
+        b: {c: compare(results(runs, c), "sentinel", b) for c in conditions} for b in baselines
+    }
+    rows = {b: [(c, d[ALL_FAMILIES]) for c, d in by_baseline[b].items()] for b in baselines}
     with mpl.rc_context(_STYLE):
-        fig = Figure(figsize=(6.0, 2.6), layout="constrained")
+        fig = Figure(figsize=(6.0, 2.9), layout="constrained")
         ax = fig.subplots()
         _interval_plot(
             ax,
-            {"sentinel": rows},
+            rows,
             xlabel=_XLABEL,
             better="← SentinelOps fails fewer",
-            worse="rules fail fewer →",
+            worse="the runbook fails fewer →",
         )
         ax.set_title(
-            "SentinelOps minus rules, all families, by monitoring stress", loc="left", pad=18
+            "SentinelOps minus each runbook, all families, by monitoring stress",
+            loc="left",
+            pad=18,
         )
-        _significance_legend(fig, [])
+        _significance_legend(fig, list(baselines))
         paths = _save(fig, out, "stress")
-    text = "\n\n".join(
-        f"failure_share, stress variant {c}\n{format_comparison(d, 'sentinel', 'rules')}"
-        for c, d in by_variant.items()
-    )
-    return [*paths, _table(out, "stress", text)]
+    blocks = []
+    for c in conditions:
+        hand = format_comparison(by_baseline["rules"][c], "sentinel", "rules")
+        tuned = format_comparison(by_baseline["rules_tuned"][c], "sentinel", "rules_tuned")
+        blocks.append(f"failure_share, stress variant {c}\n{hand}")
+        blocks.append(
+            f"failure_share, stress variant {c}, rules thresholds tuned on the tuning split\n"
+            f"{tuned}"
+        )
+    return [*paths, _table(out, "stress", "\n\n".join(blocks))]
 
 
 def draw_ablations(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
@@ -331,7 +345,16 @@ def draw_presets(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
         paths = _save(fig, out, "presets")
     table = format_presets(summaries)
     note = f"scripted operator answers every approval after {DEFAULT_APPROVAL_DELAY} s"
-    return [*paths, _table(out, "presets", f"{note}\n{table}")]
+    paired = ["paired difference in failure share, sentinel minus rules, all families"]
+    for preset in order:
+        d = compare(results(runs, preset), "sentinel", "rules")[ALL_FAMILIES]
+        star = "*" if d.significant else ""
+        paired.append(
+            f"  {preset:<14}{100 * d.mean_difference:+.2f}  "
+            f"[{100 * d.low:+.2f}, {100 * d.high:+.2f}]{star}  {d.better}/{d.worse}"
+        )
+    text = "\n".join([note, table, "", *paired])
+    return [*paths, _table(out, "presets", text)]
 
 
 SMOOTHING_TICKS = 15

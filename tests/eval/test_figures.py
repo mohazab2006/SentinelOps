@@ -80,6 +80,8 @@ def test_tables_hold_the_numbers_the_figures_show(tmp_path: Path) -> None:
     stress = FIGURES["stress"](synthetic_runs("stress"), tmp_path)[-1].read_text()
     for variant in EXPERIMENTS["stress"].conditions:
         assert f"stress variant {variant}\n" in stress
+        tuned = f"stress variant {variant}, rules thresholds tuned on the tuning split\n"
+        assert tuned in stress
     ablations = FIGURES["ablations"](synthetic_runs("ablations"), tmp_path)[-1].read_text()
     assert "fixed_probes vs sentinel" in ablations
     assert "local_forecast vs sentinel" in ablations
@@ -88,6 +90,8 @@ def test_tables_hold_the_numbers_the_figures_show(tmp_path: Path) -> None:
     presets = FIGURES["presets"](synthetic_runs("presets"), tmp_path)[-1].read_text()
     assert presets.startswith("scripted operator answers every approval after 120 s")
     assert presets.count("\nsentinel ") == presets.count("\nrules ") == 5
+    assert "sentinel minus rules, all families" in presets
+    assert presets.count("[-0.40, -0.40]*") == 5  # 0.4 pp lower on every run, every preset
 
 
 def test_the_baseline_table_compares_with_the_tuned_rules_and_summarises_every_agent(
@@ -152,5 +156,5 @@ def test_time_to_clear_is_compared_only_on_runs_both_agents_cleared() -> None:
 def test_results_picks_one_condition() -> None:
     runs = synthetic_runs("stress")
     noisy = results(runs, "noisy")
-    assert len(noisy) == len(FAMILIES) * len(SEEDS) * 2
+    assert len(noisy) == len(FAMILIES) * len(SEEDS) * len(EXPERIMENTS["stress"].agents)
     assert results(runs, "unknown") == []

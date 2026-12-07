@@ -18,7 +18,13 @@ from sentinelops.sim.faults import Fault, FaultKind
 from sentinelops.sim.topology import default_topology
 
 TOPO = default_topology()
-EXTRA = {"sentinel": 0.0, "rules": 0.004, "fixed_probes": 0.002, "local_forecast": 0.001}
+EXTRA = {
+    "sentinel": 0.0,
+    "rules": 0.004,
+    "rules_tuned": 0.003,
+    "fixed_probes": 0.002,
+    "local_forecast": 0.001,
+}
 
 
 def synthetic_runs(name: str) -> list[ExperimentRun]:

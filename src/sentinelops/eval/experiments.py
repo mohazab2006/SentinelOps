@@ -63,7 +63,9 @@ EXPERIMENTS: Mapping[str, Experiment] = MappingProxyType(
     {
         "headline": Experiment("headline", ("sentinel", "rules"), ("none",)),
         "stress": Experiment(
-            "stress", ("sentinel", "rules"), ("none", "noisy", "missing", "combined")
+            "stress",
+            ("sentinel", "rules", "rules_tuned"),
+            ("none", "noisy", "missing", "combined"),
         ),
         "ablations": Experiment(
             "ablations", ("sentinel", "fixed_probes", "local_forecast"), ("none",)

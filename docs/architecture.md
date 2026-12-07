@@ -488,7 +488,8 @@ pushes onto the neighbouring sites.
 `sentinelops experiment --all` runs the report's five experiments on every
 family and draws every figure and table from them: SentinelOps against the
 rules (`headline`), the same under noisy readings, missing readings and both
-plus an overlapping fault (`stress`), SentinelOps against its ablations
+plus an overlapping fault, against the hand-set and the tuned rules (`stress`),
+SentinelOps against its ablations
 (`ablations`), and both agents under each autonomy preset with an operator who
 answers after two minutes (`presets`), and SentinelOps against the rules with
 thresholds tuned on the tuning split, the untuned rules and no agent, with the
