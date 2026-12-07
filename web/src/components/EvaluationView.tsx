@@ -15,6 +15,12 @@ const AGENT_COLOR: Record<string, string> = {
 const pp = (share: number) => `${share >= 0 ? "+" : ""}${(share * 100).toFixed(2)}`;
 const pct = (share: number | null) => (share === null ? "—" : `${(share * 100).toFixed(2)}%`);
 
+/** Seconds (one tick each) from the fault's onset until it was cleared or ended. */
+const clearedAfter = (recovered: number | null, onset: number | undefined, end: number) => {
+  if (onset === undefined) return recovered === null ? "not in window" : `tick ${recovered}`;
+  return recovered === null ? `not within ${end - onset} s` : `${recovered - onset} s`;
+};
+
 function Card({
   title,
   note,
@@ -115,7 +121,12 @@ function CompareChart({ series }: { series: IncidentSeries[] }) {
             <th className="pb-1.5 text-right font-medium">Before</th>
             <th className="pb-1.5 text-right font-medium">During</th>
             <th className="pb-1.5 text-right font-medium">After</th>
-            <th className="pb-1.5 text-right font-medium">Recovered</th>
+            <th
+              className="pb-1.5 text-right font-medium"
+              title="Seconds from the fault's start until it was cleared or ended"
+            >
+              Cleared after
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-zinc-800/70 font-mono tabular-nums">
@@ -138,7 +149,7 @@ function CompareChart({ series }: { series: IncidentSeries[] }) {
               <td className="py-1.5 text-right">{pct(s.phases.before)}</td>
               <td className="py-1.5 text-right">{pct(s.phases.during)}</td>
               <td className="py-1.5 text-right">{pct(s.phases.after)}</td>
-              <td className="py-1.5 text-right">{s.recovered ?? "not in window"}</td>
+              <td className="py-1.5 text-right">{clearedAfter(s.recovered, onset?.tick, s.end)}</td>
             </tr>
           ))}
         </tbody>
