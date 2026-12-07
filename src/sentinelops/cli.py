@@ -8,6 +8,7 @@ Subcommands:
   paired differences with bootstrap confidence intervals.
 * ``report-detection`` — measure the detector and the diagnosis network on
   labelled tune-split runs.
+* ``tune-baseline`` — tune the rules baseline's thresholds on the tuning split.
 * ``experiment`` — run the report's experiments, save their runs, and draw
   every figure and table from them.
 * ``incident`` — replay one scenario with several agents and draw how each
@@ -26,6 +27,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sentinelops import __version__
+from sentinelops.baselines.tuning import format_tuning, tune
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.diagnose import fit_network
 from sentinelops.eval.dataset import Dataset, build_dataset
@@ -199,6 +201,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="scenario families to include (default: all)",
     )
     report.set_defaults(subparser=report)
+
+    baseline = commands.add_parser(
+        "tune-baseline",
+        help="tune the rules baseline's thresholds on the tuning split",
+        description=(
+            "Score the rules baseline with each threshold moved down and up from its "
+            "default, then with every move that helped combined, on tune-split runs. "
+            "The best setting is the one the 'rules_tuned' agent uses. The test split "
+            "is never used."
+        ),
+    )
+    baseline.add_argument(
+        "--seeds",
+        type=parse_seeds,
+        default=list(SPLIT_SEEDS[Split.TUNE]),
+        metavar="LIST",
+        help="tune-split seeds per family (default: the whole tuning split)",
+    )
+    baseline.add_argument(
+        "--families",
+        nargs="+",
+        choices=FAMILIES,
+        default=list(FAMILIES),
+        metavar="FAMILY",
+        help="scenario families to include (default: all)",
+    )
+    baseline.add_argument(
+        "--workers", type=int, default=None, metavar="N", help="processes (default: one per core)"
+    )
+    baseline.set_defaults(subparser=baseline)
 
     experiment = commands.add_parser(
         "experiment",
@@ -407,6 +439,24 @@ def _report_detection(args: argparse.Namespace) -> int:
     return 0
 
 
+def _tune_baseline(args: argparse.Namespace) -> int:
+    """Execute the ``tune-baseline`` subcommand."""
+    parser: argparse.ArgumentParser = args.subparser
+    if (problem := _seeds_in(Split.TUNE, args.seeds)) is not None:
+        parser.error(problem)
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+
+    def progress(done: int, total: int) -> None:
+        end = "" if done < total else "\n"
+        print(f"\rtuning: {done}/{total} runs", end=end, file=sys.stderr, flush=True)
+
+    rows = tune(args.families, args.seeds, workers=args.workers, progress=progress)
+    print(f"tune seeds {len(args.seeds)} per family | families: {' '.join(args.families)}")
+    print(format_tuning(rows))
+    return 0
+
+
 def _compare(args: argparse.Namespace) -> int:
     """Execute the ``compare`` subcommand."""
     parser: argparse.ArgumentParser = args.subparser
@@ -568,6 +618,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _compare(args)
     if args.command == "report-detection":
         return _report_detection(args)
+    if args.command == "tune-baseline":
+        return _tune_baseline(args)
     if args.command == "experiment":
         return _experiment(args)
     if args.command == "incident":

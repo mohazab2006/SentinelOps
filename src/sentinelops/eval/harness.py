@@ -40,6 +40,7 @@ AGENTS: Mapping[str, str] = MappingProxyType(
     {
         "noop": "sentinelops.agent.base:NoOpAgent",
         "rules": "sentinelops.baselines.rules_agent:RuleBasedAgent",
+        "rules_tuned": "sentinelops.baselines.tuning:TunedRuleAgent",
         "sentinel": "sentinelops.agent.sentinel:SentinelAgent",
         "fixed_probes": "sentinelops.baselines.ablations:FixedProbeOrderAgent",
         "local_forecast": "sentinelops.baselines.ablations:LocalForecastAgent",
@@ -73,6 +74,10 @@ class RunResult:
             the wait ended (approved, rejected, or still waiting at the end).
         event_digest: SHA-256 of the event log; equal digests mean the two
             runs were identical event by event.
+        time_to_clear: Ticks from the first fault's onset until every fault
+            had ended or been cleared; ``None`` if one was still active at the
+            end of the run or there was no fault (and in runs saved before
+            this was recorded).
     """
 
     family: str
@@ -90,6 +95,7 @@ class RunResult:
     actions_rejected: int
     approvals_requested: int
     event_digest: str
+    time_to_clear: int | None = None
 
 
 def agent_class(name: str) -> type:
@@ -233,7 +239,25 @@ def summarize(scenario: Scenario, agent_name: str, env: DnsEnv) -> RunResult:
         actions_rejected=statuses.count(ActionStatus.REJECTED),
         approvals_requested=len(waited),
         event_digest=hashlib.sha256(env.events.to_jsonl().encode()).hexdigest(),
+        time_to_clear=time_to_clear(scenario, env),
     )
+
+
+def time_to_clear(scenario: Scenario, env: DnsEnv) -> int | None:
+    """Ticks from the first fault's onset until the last one ended or was cleared.
+
+    ``None`` if the scenario has no fault or one was still active when the run
+    ended: a crash nobody restarts is never cleared.
+    """
+    if not scenario.faults:
+        return None
+    stopped: dict[int, int] = {}
+    for event in env.events:
+        if event.name in ("fault_ended", "fault_cleared"):
+            stopped.setdefault(int(event.data["fault"]), event.tick)  # type: ignore[arg-type]
+    if len(stopped) < len(scenario.faults):
+        return None
+    return max(stopped.values()) - min(f.onset for f in scenario.faults)
 
 
 def run_episode(scenario: Scenario, agent: Agent, topology: Topology) -> RunResult:

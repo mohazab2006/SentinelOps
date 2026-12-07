@@ -84,6 +84,33 @@ def test_run_rejects_bad_arguments(
     assert message in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["tune-baseline", "--seeds", "1000"], "not in the tune split"),
+        (["tune-baseline", "--seeds", "100", "--workers", "0"], "--workers must be at least 1"),
+    ],
+)
+def test_tune_baseline_never_touches_the_test_split(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_tune_baseline_prints_every_setting_best_first(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = ["tune-baseline", "--seeds", "100", "--families", "crash", "--workers", "1"]
+    assert cli.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "tune seeds 1 per family | families: crash" in out
+    assert "default" in out
+    assert "best: " in out
+
+
 def test_unavailable_agent_is_a_clear_error(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

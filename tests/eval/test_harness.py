@@ -66,7 +66,14 @@ def restart_lon1_at(tick: int) -> ScriptedAgent:
 
 
 def test_registry_names_the_baselines_and_sentinelops() -> None:
-    assert set(AGENTS) == {"noop", "rules", "sentinel", "fixed_probes", "local_forecast"}
+    assert set(AGENTS) == {
+        "noop",
+        "rules",
+        "rules_tuned",
+        "sentinel",
+        "fixed_probes",
+        "local_forecast",
+    }
 
 
 def test_make_agent_returns_a_fresh_instance_each_time() -> None:
@@ -173,6 +180,25 @@ def test_a_timely_restart_reduces_failures_and_is_counted() -> None:
         1,
         0,
     )
+
+
+def test_time_to_clear_runs_from_the_onset_to_the_fix_and_is_none_if_never_fixed() -> None:
+    repaired = run_episode(CRASH, restart_lon1_at(320), TOPO)
+    assert repaired.time_to_clear is not None
+    assert 20 < repaired.time_to_clear < 200  # restarted at 320, a restart takes about 60 s
+    assert run_episode(CRASH, NoOpAgent(), TOPO).time_to_clear is None  # the crash stays
+    quiet = Scenario(family="crash", seed=5, horizon=50, faults=())
+    assert run_episode(quiet, NoOpAgent(), TOPO).time_to_clear is None
+
+
+def test_time_to_clear_of_a_fault_that_ends_by_itself_is_its_duration() -> None:
+    surge = Scenario(
+        family="benign_surge",
+        seed=5,
+        horizon=700,
+        faults=(Fault(FaultKind.BENIGN_SURGE, "eu-west", 300, 200, 0.5),),
+    )
+    assert run_episode(surge, NoOpAgent(), TOPO).time_to_clear == 200
 
 
 def test_conflicting_actions_are_counted_as_failed() -> None:
