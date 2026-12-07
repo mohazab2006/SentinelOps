@@ -11,6 +11,10 @@ Every experiment runs every scenario family on the same seeds:
 * ``presets`` - both agents under each autonomy preset, with a scripted
   operator who answers every approval request after two minutes
   (:mod:`sentinelops.eval.presets`).
+* ``baseline`` - SentinelOps against the rules baseline with its thresholds
+  tuned on the tuning split (:mod:`sentinelops.baselines.tuning`), the
+  untuned rules and doing nothing, with how long faults took to clear and
+  how many actions each agent took.
 
 An episode is fixed by its condition (a stress variant or a preset), family,
 seed and agent, and experiments that need the same episode share one run: the
@@ -65,6 +69,7 @@ EXPERIMENTS: Mapping[str, Experiment] = MappingProxyType(
             "ablations", ("sentinel", "fixed_probes", "local_forecast"), ("none",)
         ),
         "presets": Experiment("presets", ("sentinel", "rules"), tuple(Preset), presets=True),
+        "baseline": Experiment("baseline", ("sentinel", "rules_tuned", "rules", "noop"), ("none",)),
     }
 )
 """The report's experiments, in the order they are run."""

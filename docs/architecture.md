@@ -141,7 +141,7 @@ soon after a fix is not given the same fix again.
 ## Module map
 
 All code lives in the `sentinelops` package under `src/`; `cli.py` is the
-`sentinelops` command line (`run`, `report-detection`, `compare`,
+`sentinelops` command line (`run`, `report-detection`, `tune-baseline`, `compare`,
 `experiment`, `incident`, `serve`).
 
 | Package | Modules | Responsibility | Owner |
@@ -158,6 +158,7 @@ All code lives in the `sentinelops` package under `src/`; `cli.py` is the
 | `agent` (handoff) | `handoff` | Engineer handoff reports | Yassin |
 | `baselines` | `rules_agent` | Threshold-rule baseline agent | Yassin |
 | `baselines` (ablations) | `ablations` | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
+| `baselines` (tuning) | `tuning` | Tuning the rules baseline's thresholds on the tuning split | Mohamed |
 | `eval` | `harness`, `splits`, `dataset`, `report`, `runner`, `stats`, `experiments`, `figures` | Experiment harness, train/tune/test splits, labelled data, detection report, parallel runner, statistics, report experiments and figures | Mohamed |
 | `eval` (presets, incidents) | `presets`, `incident_data` | The autonomy-preset experiment; before-and-after incident series for figures and the console | Yassin |
 | `api` | `app`, `schemas`, `evaluation` | Console API: live runs, operator controls (holds, chaos, playback), evaluation views | Mohamed |
@@ -478,16 +479,22 @@ Two ablations measure what single parts of SentinelOps are worth. Each is the
 full agent with one part replaced, compared with the full agent on the same
 scenarios. `fixed_probes` runs its probes in a fixed order (the site's probes,
 then each server's) instead of the most informative one first, with the same
-budget and stopping rule. `local_forecast` ranks actions by the failed queries
+six-probe budget and confidence bar (a fixed order computes no expected gain,
+so it has no minimum-gain stop). `local_forecast` ranks actions by the failed queries
 they save at the incident's own site only, ignoring the queries a withdrawal
 pushes onto the neighbouring sites.
 
-`sentinelops experiment --all` runs the report's four experiments on every
+`sentinelops experiment --all` runs the report's five experiments on every
 family and draws every figure and table from them: SentinelOps against the
 rules (`headline`), the same under noisy readings, missing readings and both
 plus an overlapping fault (`stress`), SentinelOps against its ablations
 (`ablations`), and both agents under each autonomy preset with an operator who
-answers after two minutes (`presets`). An episode shared by two experiments is
+answers after two minutes (`presets`), and SentinelOps against the rules with
+thresholds tuned on the tuning split, the untuned rules and no agent, with the
+time each took to clear faults and its actions (`baseline`). The tuned
+thresholds come from `sentinelops tune-baseline` (`baselines/tuning.py`): each
+threshold moved down and up from its default, then every move that helped
+combined, scored on the tuning seeds only. An episode shared by two experiments is
 run once. The runs are saved as JSON in `results/SPLIT/runs`, so `--replot`
 redraws the figures (PNG and PDF) and the text tables, which list every number
 a figure shows, without running anything again.

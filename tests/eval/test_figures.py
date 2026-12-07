@@ -8,7 +8,15 @@ from types import MappingProxyType
 import pytest
 
 from sentinelops.eval.experiments import EXPERIMENTS, ExperimentRun, episodes
-from sentinelops.eval.figures import COLORS, FIGURES, LABELS, MARKERS, results
+from sentinelops.eval.figures import (
+    COLORS,
+    FIGURES,
+    LABELS,
+    MARKERS,
+    agent_summary,
+    paired_time_to_clear,
+    results,
+)
 from sentinelops.eval.harness import RunResult
 
 FAMILIES = ["crash", "flood"]
@@ -17,7 +25,14 @@ SEEDS = range(100, 106)
 
 def synthetic_runs(name: str) -> list[ExperimentRun]:
     """Runs where SentinelOps fails fewer queries than every other agent, on every seed."""
-    extra = {"sentinel": 0.0, "rules": 0.004, "fixed_probes": 0.002, "local_forecast": 0.001}
+    extra = {
+        "sentinel": 0.0,
+        "rules": 0.004,
+        "rules_tuned": 0.003,
+        "fixed_probes": 0.002,
+        "local_forecast": 0.001,
+        "noop": 0.01,
+    }
     runs = []
     for e in episodes(EXPERIMENTS[name], FAMILIES, list(SEEDS)):
         share = 0.001 * (e.seed % 5) + extra[e.agent]
@@ -73,6 +88,65 @@ def test_tables_hold_the_numbers_the_figures_show(tmp_path: Path) -> None:
     presets = FIGURES["presets"](synthetic_runs("presets"), tmp_path)[-1].read_text()
     assert presets.startswith("scripted operator answers every approval after 120 s")
     assert presets.count("\nsentinel ") == presets.count("\nrules ") == 5
+
+
+def test_the_baseline_table_compares_with_the_tuned_rules_and_summarises_every_agent(
+    tmp_path: Path,
+) -> None:
+    table = FIGURES["baseline"](synthetic_runs("baseline"), tmp_path)[-1].read_text()
+    assert "rules thresholds tuned on the tuning split" in table
+    assert "-0.30%  [-0.30%, -0.30%]*" in table  # 0.3 pp below the tuned rules on every run
+    summary = table[table.index("agent ") :]
+    for agent in EXPERIMENTS["baseline"].agents:
+        assert f"\n{agent} " in summary
+    assert "0/6" in summary  # no crash run carries a time to clear here: none counted
+    assert "surge act" in summary
+
+
+def test_agent_summary_times_only_the_runs_whose_faults_were_all_cleared() -> None:
+    def run(agent: str, family: str, seed: int, clear: int | None, actions: int) -> RunResult:
+        return RunResult(
+            family, seed, agent, 1800, 1000.0, 10.0, 0.01, MappingProxyType({}),
+            actions, actions, 1, 0, 0, 0, "", clear,
+        )  # fmt: skip
+
+    done = [
+        run("sentinel", "crash", 1, 60, 1),
+        run("sentinel", "hardware", 2, 600, 1),
+        run("sentinel", "benign_surge", 3, 300, 0),
+        run("noop", "crash", 1, None, 0),
+        run("noop", "hardware", 2, None, 0),
+        run("noop", "benign_surge", 3, 300, 0),
+    ]
+    lines = agent_summary(done, ["sentinel", "noop"]).splitlines()
+    sentinel = next(line for line in lines if line.startswith("sentinel"))
+    noop = next(line for line in lines if line.startswith("noop "))
+    assert "2/2" in sentinel and "330 s" in sentinel  # mean of 60 and 600
+    assert "0/2" in noop and " - " in noop  # nothing cleared: no time
+    assert sentinel.rstrip().endswith("0.00")  # no action on the surge
+
+
+def test_time_to_clear_is_compared_only_on_runs_both_agents_cleared() -> None:
+    def run(agent: str, seed: int, clear: int | None) -> RunResult:
+        return RunResult(
+            "crash", seed, agent, 1800, 1000.0, 10.0, 0.01, MappingProxyType({}),
+            1, 1, 0, 0, 0, 0, "", clear,
+        )  # fmt: skip
+
+    done = [
+        run("sentinel", 1, 100),
+        run("rules_tuned", 1, 160),
+        run("sentinel", 2, 200),
+        run("rules_tuned", 2, 230),
+        run("sentinel", 3, 50),  # only SentinelOps cleared seed 3: left out
+        run("rules_tuned", 3, None),
+    ]
+    paired = paired_time_to_clear(done, "sentinel", "rules_tuned")
+    assert paired is not None
+    assert paired.n == 2
+    assert paired.mean_difference == pytest.approx(-45.0)
+    assert (paired.better, paired.worse) == (2, 0)
+    assert paired_time_to_clear(done[4:], "sentinel", "rules_tuned") is None
 
 
 def test_results_picks_one_condition() -> None:

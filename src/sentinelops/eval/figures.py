@@ -38,12 +38,14 @@ from sentinelops.eval.stats import (
     PairedDifference,
     compare,
     format_comparison,
+    paired_bootstrap,
 )
 from sentinelops.policy.presets import Preset
 
 COLORS: Mapping[str, str] = {
     "sentinel": "#257de0",
     "rules": "#f47230",
+    "rules_tuned": "#a8461a",
     "fixed_probes": "#00b894",
     "local_forecast": "#f2a600",
     "noop": "#8c8c8c",
@@ -53,6 +55,7 @@ COLORS: Mapping[str, str] = {
 MARKERS: Mapping[str, str] = {
     "sentinel": "o",
     "rules": "s",
+    "rules_tuned": "P",
     "fixed_probes": "D",
     "local_forecast": "^",
     "noop": "v",
@@ -62,6 +65,7 @@ MARKERS: Mapping[str, str] = {
 LABELS: Mapping[str, str] = {
     "sentinel": "SentinelOps",
     "rules": "Rules baseline",
+    "rules_tuned": "Rules, tuned",
     "fixed_probes": "Fixed probe order",
     "local_forecast": "Site-local forecast",
     "noop": "No agent",
@@ -599,10 +603,104 @@ def _runs(xs: Sequence[int]) -> list[tuple[int, int]]:
     return spans
 
 
+FIX_FAMILIES = ("crash", "exhaustion", "hardware", "site_outage")
+"""Families whose fault lasts until an agent fixes it; time to clear is reported on these."""
+
+
+def agent_summary(done: Sequence[RunResult], agents: Sequence[str]) -> str:
+    """Per agent: failures, how fast faults that need a fix were cleared, and its actions.
+
+    Time to clear counts only the runs where every fault was cleared; the
+    ``cleared`` column says how many of those runs that was. Actions in a
+    benign-surge run are unnecessary by construction: a surge is real users and
+    needs no action.
+    """
+    header = (
+        f"{'agent':<13}{'failed':>8}{'cleared':>10}{'mean clear':>12}{'median':>8}"
+        f"{'actions':>9}{'failed act':>11}{'surge act':>11}"
+    )
+    lines = [header, "-" * len(header)]
+    for agent in agents:
+        mine = [r for r in done if r.agent == agent]
+        fix = [r for r in mine if r.family in FIX_FAMILIES]
+        times = sorted(r.time_to_clear for r in fix if r.time_to_clear is not None)
+        surge = [r for r in mine if r.family == "benign_surge"]
+        share = sum(r.legit_failure_share for r in mine) / len(mine)
+        mean = f"{sum(times) / len(times):.0f} s" if times else "-"
+        median = f"{times[len(times) // 2]} s" if times else "-"
+        lines.append(
+            f"{agent:<13}{share:>8.2%}{f'{len(times)}/{len(fix)}':>10}{mean:>12}{median:>8}"
+            f"{sum(r.actions_issued for r in mine) / len(mine):>9.1f}"
+            f"{sum(r.actions_failed for r in mine) / len(mine):>11.2f}"
+            f"{sum(r.actions_issued for r in surge) / max(len(surge), 1):>11.2f}"
+        )
+    lines.append(
+        "failed = share of legitimate queries failed; cleared / mean clear / median = runs of "
+        f"{', '.join(FIX_FAMILIES)} whose faults were all cleared, and how long that took after "
+        "the first fault began; actions and failed act = per run; surge act = actions per "
+        "benign-surge run (all unnecessary)"
+    )
+    return "\n".join(lines)
+
+
+def paired_time_to_clear(
+    done: Sequence[RunResult], candidate: str, baseline: str
+) -> PairedDifference | None:
+    """Time to clear, ``candidate`` minus ``baseline``, on runs both of them cleared.
+
+    Only runs of :data:`FIX_FAMILIES` where both agents cleared every fault are
+    paired, so neither agent's mean leans on scenarios the other never fixed.
+    ``None`` if there is no such pair.
+    """
+    times: dict[str, dict[tuple[str, int], int]] = {candidate: {}, baseline: {}}
+    for r in done:
+        if r.agent in times and r.family in FIX_FAMILIES and r.time_to_clear is not None:
+            times[r.agent][(r.family, r.seed)] = r.time_to_clear
+    both = sorted(set(times[candidate]) & set(times[baseline]))
+    if not both:
+        return None
+    return paired_bootstrap([times[candidate][k] for k in both], [times[baseline][k] for k in both])
+
+
+def draw_baseline(runs: Sequence[ExperimentRun], out: Path) -> list[Path]:
+    """SentinelOps minus the tuned rules baseline, per family, and every agent's summary."""
+    agents = EXPERIMENTS["baseline"].agents
+    done = results(runs, "none")
+    differences = compare(done, "sentinel", "rules_tuned")
+    with mpl.rc_context(_STYLE):
+        fig = Figure(figsize=(6.0, 3.6), layout="constrained")
+        ax = fig.subplots()
+        _interval_plot(
+            ax,
+            {"sentinel": list(differences.items())},
+            xlabel=_XLABEL,
+            better="← SentinelOps fails fewer",
+            worse="tuned rules fail fewer →",
+        )
+        ax.set_title("SentinelOps minus the tuned rules baseline, by family", loc="left", pad=18)
+        _significance_legend(fig, [])
+        paths = _save(fig, out, "baseline")
+    text = (
+        "failure_share, normal conditions, rules thresholds tuned on the tuning split\n"
+        f"{format_comparison(differences, 'sentinel', 'rules_tuned')}\n\n"
+        f"{agent_summary(done, agents)}"
+    )
+    paired = paired_time_to_clear(done, "sentinel", "rules_tuned")
+    if paired is not None:
+        text += (
+            f"\n\ntime to clear, sentinel minus rules_tuned, on the {paired.n} runs both cleared: "
+            f"{paired.mean_difference:+.0f} s [{paired.low:+.0f}, {paired.high:+.0f}]"
+            f"{'*' if paired.significant else ''}, "
+            f"faster in {paired.better}, slower in {paired.worse}"
+        )
+    return [*paths, _table(out, "baseline", text)]
+
+
 FIGURES: Mapping[str, Callable[[Sequence[ExperimentRun], Path], list[Path]]] = {
     "headline": draw_headline,
     "stress": draw_stress,
     "ablations": draw_ablations,
     "presets": draw_presets,
+    "baseline": draw_baseline,
 }
 """The drawing function of each experiment in :data:`~sentinelops.eval.experiments.EXPERIMENTS`."""

@@ -248,9 +248,18 @@ uv run sentinelops experiment --all
 This writes the runs (`results/tune/runs/*.json`), one figure per experiment
 as PNG and PDF (`results/tune/figures/`) and a text table of every number the
 figures show (`results/tune/tables/`). Name experiments instead of `--all` to
-run only some (`headline`, `stress`, `ablations`, `presets`), and add
+run only some (`headline`, `stress`, `ablations`, `presets`, `baseline`), and add
 `--replot` to redraw from the saved runs without running anything. The whole
 tune split takes a few hours on a 12-core machine; `--seeds 100-119` halves it.
+
+The `baseline` experiment compares SentinelOps with the rules baseline after its
+thresholds were tuned on the tuning split, and also reports how long each
+agent took to clear faults that need a fix and how many actions it took. To
+redo that tuning (it only ever uses tuning seeds):
+
+```bash
+uv run sentinelops tune-baseline
+```
 
 To see *how* the agents differ on one incident, replay a single scenario with
 each of them:
