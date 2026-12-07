@@ -7,7 +7,14 @@ from types import MappingProxyType
 
 import pytest
 
-from sentinelops.eval.figures import _actions, _lanes, draw_incident, incident_table
+from sentinelops.eval.figures import (
+    _Action,
+    _actions,
+    _label_start,
+    _lanes,
+    draw_incident,
+    incident_table,
+)
 from sentinelops.eval.incident_data import IncidentSeries, Marker
 from sentinelops.sim.topology import SiteId
 
@@ -104,6 +111,16 @@ def test_lanes_keep_overlapping_actions_apart() -> None:
                 assert a.begin >= reach  # same lane only once the earlier one is over
     assert _lanes(actions, END - 1, label_ticks=0.0) == [0, 0, 0]  # no labels, no overlap
     assert _lanes([], END - 1, 1.0) == []
+
+
+def test_a_label_near_the_end_moves_left_and_keeps_its_lane_to_itself() -> None:
+    late = _Action(390, 395, "clear_rate_limit par", "succeeded")  # 20 characters
+    assert _label_start(late, 399, label_ticks=1.0) == 379.0  # ends at the last tick
+    early = _Action(100, 105, "restart lon-1", "succeeded")
+    assert _label_start(early, 399, label_ticks=1.0) == 100.0  # room enough: unchanged
+    # The moved label starts before 385, where the first action's label ends: new lane.
+    first = _Action(372, 373, "restore lon", "succeeded")  # label 372-383, free from 387
+    assert _lanes([first, late], 399, label_ticks=1.0) == [0, 1]
 
 
 def test_the_table_holds_every_number_and_action() -> None:

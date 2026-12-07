@@ -378,17 +378,25 @@ def _actions(series: IncidentSeries) -> list[_Action]:
     return out
 
 
+def _label_start(action: _Action, last: int, label_ticks: float) -> float:
+    """Where an action's label starts: at its request, or earlier if it would run past ``last``."""
+    return min(float(action.begin), last - label_ticks * len(action.what))
+
+
 def _lanes(actions: Sequence[_Action], last: int, label_ticks: float) -> list[int]:
     """A lane per action, so no two actions or labels in one lane overlap.
 
     An action takes up its line and its label, which starts at its request
-    and is ``label_ticks`` wide per character.
+    (moved left if it would run past ``last``, see :func:`_label_start`) and
+    is ``label_ticks`` wide per character.
     """
     free: list[float] = []  # per lane, the first tick it is free again
     lanes = []
     for a in actions:
-        reach = max(a.end if a.end is not None else last, a.begin + label_ticks * len(a.what))
-        lane = next((i for i, f in enumerate(free) if f <= a.begin), len(free))
+        start = _label_start(a, last, label_ticks)
+        end = a.end if a.end is not None else last
+        reach = max(end, start + label_ticks * len(a.what))
+        lane = next((i for i, f in enumerate(free) if f <= start), len(free))
         if lane == len(free):
             free.append(0.0)
         free[lane] = reach + 4 * label_ticks
@@ -441,8 +449,32 @@ def incident_table(series: Sequence[IncidentSeries]) -> str:
     return "\n".join(lines)
 
 
-_LANE = 0.5
-"""Height of one action lane in the incident figure, in the strip's y units."""
+_LANE = 0.85
+"""Height of one action lane in the incident figure, in the strip's y units.
+
+Tall enough that a label (10-pt text above its line) clears the end marker of
+the action in the lane above it.
+"""
+
+_INCIDENT_WIDTH = 7.38
+"""Width of the incident figure in inches: once cropped, just under a Letter
+page's text width at half-inch margins, so it is printed at its own size."""
+
+_INCIDENT_STYLE: dict[Any, Any] = {  # every text in the incident figure is 10 pt
+    **_STYLE,
+    "font.size": 10,
+    "axes.titlesize": 10,
+    "axes.labelsize": 10,
+    "xtick.labelsize": 10,
+    "ytick.labelsize": 10,
+    "legend.fontsize": 10,
+}
+
+_CHARS_ACROSS = 75
+"""Characters of 10-pt text that fit across the incident figure's time axis."""
+
+_POINT_TICKS = 8
+"""Actions shorter than this get no request tick: their end marker would cover it."""
 
 
 def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
@@ -454,7 +486,8 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
     each action as a line from its request to its end: a filled dot for one
     that succeeded, a cross for one that failed, was blocked or was rejected,
     and no end mark for one still running. Overlapping actions get lanes of
-    their own.
+    their own. An agent that took no action and never withdrew the site gets
+    no block (its line above says enough), unless no agent acted at all.
 
     Args:
         series: The same scenario's incident for each agent (same window), in
@@ -481,29 +514,29 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
     # A fault an agent cleared never ends by itself in that run, so look at every run.
     fault_ends = [m.tick for s in series for m in s.markers if m.kind == "fault_ended"]
     fault_end = min(fault_ends) - onset if fault_ends else seconds[-1]
-    label_ticks = len(seconds) / 105  # about one character of 7-pt text on this axis
-    blocks = []  # per agent: its actions, their lanes, and the block's top y
+    label_ticks = len(seconds) / _CHARS_ACROSS  # one character of a label, in ticks
+    acting = [s for s in series if _actions(s) or not all(s.site_announced)] or list(series)
+    blocks = []  # per acting agent: its actions, their lanes, and the block's top y
     y = 0.0
-    for s in series:
+    for s in acting:
         actions = _actions(s)
         lanes = _lanes(actions, first.end - 1, label_ticks)
         blocks.append((actions, lanes, y))
         y += _LANE * max(1, max(lanes, default=0) + 1) + 0.3
     strip = y - 0.3
-    with mpl.rc_context(_STYLE):
-        fig = Figure(figsize=(7.0, 3.3 + 0.36 * strip), layout="constrained")
-        top, bottom = fig.subplots(2, 1, sharex=True, height_ratios=[2.6, 0.36 * strip])
+    with mpl.rc_context(_INCIDENT_STYLE):
+        fig = Figure(figsize=(_INCIDENT_WIDTH, 1.75 + 0.36 * strip), layout="constrained")
+        top, bottom = fig.subplots(2, 1, sharex=True, height_ratios=[0.95, 0.36 * strip])
         top.axvspan(0, fault_end, color="#f1f1f1", lw=0, zorder=0)
         started = next(m.label for m in first.markers if m.kind == "fault_started")
         top.annotate(
-            started.removesuffix(" started"),
+            started.removesuffix(" started").replace("_", " "),
             (0, 1.0),
             xycoords=("data", "axes fraction"),
             xytext=(4, -4),
             textcoords="offset points",
             va="top",
             color=_MUTED,
-            fontsize=8,
         )
         for s in series:
             noop = s.agent == "noop"
@@ -516,18 +549,13 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
                 label=LABELS.get(s.agent, s.agent),
                 zorder=4 if noop else 3,  # dashed on top, so it shows where lines coincide
             )
-        top.set_ylim(bottom=0)
+        top.set_ylim(0, top.get_ylim()[1] * 1.3)  # headroom: the fault label sits above the lines
         top.yaxis.set_major_locator(MaxNLocator(5, integer=True))
-        top.set_ylabel(f"queries failed (%, {SMOOTHING_TICKS}-s mean)")
+        top.set_ylabel("% failed")
         top.grid(axis="y", color=_GRID, lw=0.8)
         top.set_axisbelow(True)
-        top.set_title(
-            f"One {first.family.replace('_', ' ')} incident (seed {first.seed}), "
-            "handled by each agent",
-            loc="left",
-        )
         centres = []
-        for s, (actions, lanes, block) in zip(series, blocks, strict=True):
+        for s, (actions, lanes, block) in zip(acting, blocks, strict=True):
             colour = COLORS.get(s.agent, _MUTED)
             height = _LANE * max(1, max(lanes, default=0) + 1)
             centres.append(block + height / 2)
@@ -537,14 +565,13 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
                     _runs(withdrawn), (block, height), color=colour, alpha=0.15, lw=0
                 )
             if not actions:
-                bottom.text(
-                    0, block + height / 2, "no actions", va="center", color=_MUTED, fontsize=7
-                )
+                bottom.text(0, block + height / 2, "no actions", va="center", color=_MUTED)
             for a, lane in zip(actions, lanes, strict=True):
-                row = block + _LANE * (lane + 0.62)
+                row = block + _LANE * (lane + 0.7)
                 x0, x1 = a.begin - onset, (a.end if a.end is not None else first.end - 1) - onset
                 bottom.plot([x0, x1], [row, row], color=colour, lw=1.5, zorder=2)
-                bottom.plot(x0, row, marker="|", ms=6, mew=1.5, color=colour, zorder=3)
+                if x1 - x0 >= _POINT_TICKS:
+                    bottom.plot(x0, row, marker="|", ms=6, mew=1.5, color=colour, zorder=3)
                 if a.end is not None:
                     ok = a.status == "succeeded"
                     bottom.plot(
@@ -559,14 +586,13 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
                     )
                 bottom.annotate(
                     a.what.replace("_", " "),
-                    (x0, row),
-                    xytext=(0, 3.5),
+                    (_label_start(a, first.end - 1, label_ticks) - onset, row),
+                    xytext=(0, 5),  # above the end marker's radius
                     textcoords="offset points",
                     va="bottom",
                     color=_INK,
-                    fontsize=7,
                 )
-        bottom.set_yticks(centres, [LABELS.get(s.agent, s.agent) for s in series])
+        bottom.set_yticks(centres, [LABELS.get(s.agent, s.agent) for s in acting])
         bottom.set_ylim(strip, 0)
         bottom.tick_params(axis="y", length=0)
         bottom.spines["left"].set_visible(False)
@@ -583,7 +609,7 @@ def draw_incident(series: Sequence[IncidentSeries], out: Path) -> list[Path]:
                 color=_MUTED,
                 mfc="white",
                 mew=1.4,
-                label="action failed, blocked or rejected",
+                label="action failed or refused",
             ),
             Patch(color=_MUTED, alpha=0.15, lw=0, label=f"{first.site} withdrawn"),
         ]
