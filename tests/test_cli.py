@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from sentinelops import cli
+from sentinelops.agent.sentinel import ALERT_THRESHOLD
 from sentinelops.eval import harness
 from sentinelops.eval.experiments import EXPERIMENTS, ExperimentRun, episodes
 
@@ -149,12 +150,26 @@ def test_report_detection_prints_detection_and_diagnosis(
     assert "labelling 2 tune runs" in captured.err  # progress goes to stderr
 
 
+def test_report_detection_final_scores_the_test_split_at_the_frozen_threshold(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = ["report-detection", "--final", "--test-seeds", "1000", "--train-seeds", "0"]
+    assert cli.main([*args, "--healthy-seeds", "0", "--families", "crash", "hardware"]) == 0
+    captured = capsys.readouterr()
+    assert "test seeds 1000 | families: crash hardware" in captured.out
+    assert f"alert threshold frozen at {ALERT_THRESHOLD}" in captured.out
+    assert f"threshold  {ALERT_THRESHOLD:.4f}" in captured.out
+    assert "labelling 2 test runs" in captured.err
+
+
 @pytest.mark.parametrize(
     ("args", "problem"),
     [
         (["--tune-seeds", "1000"], "not in the tune split"),  # the held-out test split
         (["--tune-seeds", "5"], "not in the tune split"),
         (["--train-seeds", "100"], "not in the train split"),
+        (["--test-seeds", "1000"], "--test-seeds needs --final"),
+        (["--final", "--test-seeds", "100"], "not in the test split"),
     ],
 )
 def test_report_detection_refuses_seeds_from_another_split(

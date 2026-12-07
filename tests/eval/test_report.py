@@ -74,6 +74,18 @@ def test_surges_only_leave_no_sensitivity_line() -> None:
     assert "n/a: no fault window other than benign surges" in format_detection(report)
 
 
+def test_a_frozen_threshold_is_measured_not_retuned() -> None:
+    # Cut at 0.85: the crash at 0.3 is missed, a cut the tuned report would never pick.
+    report = detection_report(SCORES, FAULTY, KINDS, threshold=0.85)
+    assert report.headline.threshold == 0.85
+    assert (report.headline.tp, report.headline.fp, report.headline.fn) == (2, 0, 2)
+    assert report.recall_by_kind["crash"] == pytest.approx(0.5)
+    sensitivity = report.surge_as_healthy
+    assert sensitivity is not None
+    assert sensitivity.threshold == 0.85  # the same cut, not a second tuned one
+    assert (sensitivity.tp, sensitivity.fp) == (1, 1)  # the surge at 0.85 is a false alarm
+
+
 def test_detection_inputs_must_match() -> None:
     with pytest.raises(ValueError, match="differ in shape"):
         detection_report(SCORES, FAULTY, KINDS[:-1])

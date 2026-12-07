@@ -7,7 +7,8 @@ Subcommands:
 * ``compare`` — run two agents on the same scenarios in parallel and report
   paired differences with bootstrap confidence intervals.
 * ``report-detection`` — measure the detector and the diagnosis network on
-  labelled tune-split runs.
+  labelled tune-split runs, or (``--final``) on held-out test-split runs at
+  the frozen alert threshold.
 * ``tune-baseline`` — tune the rules baseline's thresholds on the tuning split.
 * ``experiment`` — run the report's experiments, save their runs, and draw
   every figure and table from them.
@@ -27,6 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from sentinelops import __version__
+from sentinelops.agent.sentinel import ALERT_THRESHOLD
 from sentinelops.baselines.tuning import format_tuning, tune
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.diagnose import fit_network
@@ -168,7 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="measure detection and diagnosis on labelled tune-split runs",
         description=(
             "Fit the detector on healthy runs and the diagnosis network on train-split "
-            "runs, then score both on tune-split runs. The test split is never used."
+            "runs, then score both on tune-split runs, tuning the alert threshold there. "
+            "With --final, score held-out test-split runs instead, at the alert "
+            "threshold frozen in the agent."
         ),
     )
     report.add_argument(
@@ -199,6 +203,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(FAMILIES),
         metavar="FAMILY",
         help="scenario families to include (default: all)",
+    )
+    report.add_argument(
+        "--final",
+        action="store_true",
+        help="score the held-out test split at the frozen threshold (final results only)",
+    )
+    report.add_argument(
+        "--test-seeds",
+        type=parse_seeds,
+        metavar="LIST",
+        help="test-split seeds to score with --final, per family (default: 1000-1005)",
     )
     report.set_defaults(subparser=report)
 
@@ -407,31 +422,40 @@ def _seeds_in(split: Split, seeds: Sequence[int]) -> str | None:
 def _report_detection(args: argparse.Namespace) -> int:
     """Execute the ``report-detection`` subcommand."""
     parser: argparse.ArgumentParser = args.subparser
-    for split, seeds in ((Split.TUNE, args.tune_seeds), (Split.TRAIN, args.train_seeds)):
-        if (problem := _seeds_in(split, seeds)) is not None:
+    if args.test_seeds is not None and not args.final:
+        parser.error("--test-seeds needs --final: the test split is held out")
+    split = Split.TEST if args.final else Split.TUNE
+    scored = (args.test_seeds or parse_seeds("1000-1005")) if args.final else args.tune_seeds
+    for which, seeds in ((split, scored), (Split.TRAIN, args.train_seeds)):
+        if (problem := _seeds_in(which, seeds)) is not None:
             parser.error(problem)
     topology = default_topology()
+    threshold = ALERT_THRESHOLD if args.final else None
 
     def labelled(seeds: Sequence[int], what: str) -> Dataset:
         scenarios = [generate(f, seed, topology) for f in args.families for seed in seeds]
         print(f"labelling {len(scenarios)} {what} runs ...", file=sys.stderr, flush=True)
         return build_dataset(scenarios, topology)
 
-    tune = labelled(args.tune_seeds, "tune")
+    data = labelled(scored, str(split))
     print("fitting the detector on healthy runs ...", file=sys.stderr, flush=True)
     detector = IsolationDetector(seed=0).fit(healthy_windows(topology, args.healthy_seeds))
-    windows = tune.windows
-    detection = detection_report(detector.score(windows.features), windows.fault, windows.kind)
+    windows = data.windows
+    detection = detection_report(
+        detector.score(windows.features), windows.fault, windows.kind, threshold=threshold
+    )
     network = fit_network(labelled(args.train_seeds, "train"))
     print("diagnosing ...", file=sys.stderr, flush=True)
-    diagnosis = diagnosis_report(network, tune, topology)
+    diagnosis = diagnosis_report(network, data, topology)
 
-    seeds = ",".join(map(str, args.tune_seeds))
-    print(f"tune seeds {seeds} | families: {' '.join(args.families)}")
+    seeds = ",".join(map(str, scored))
+    print(f"{split} seeds {seeds} | families: {' '.join(args.families)}")
     print(
         f"detector fitted on {len(args.healthy_seeds)} healthy runs, network on "
         f"{len(args.train_seeds)} train seeds per family"
     )
+    if threshold is not None:
+        print(f"alert threshold frozen at {threshold} (tuned on the tune split)")
     print()
     print(format_detection(detection))
     print()

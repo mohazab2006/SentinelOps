@@ -1,7 +1,8 @@
 """How well detection and diagnosis work on labelled runs: the numbers the report quotes.
 
-Two questions, each answered on the *tune* split (the test split stays held
-out for the final evaluation):
+Two questions, each answered on the *tune* split, where the alert threshold is
+chosen, and once more on the held-out *test* split with that threshold frozen
+(so the final numbers do not reuse the windows the threshold was fitted to):
 
 * **Detection** - does the Isolation Forest score, cut at a tuned threshold,
   raise an alert on the windows where a fault is active?
@@ -25,7 +26,12 @@ from types import MappingProxyType
 import numpy as np
 import numpy.typing as npt
 
-from sentinelops.detect.thresholds import DetectionMetrics, format_report, tune_threshold
+from sentinelops.detect.thresholds import (
+    DetectionMetrics,
+    evaluate,
+    format_report,
+    tune_threshold,
+)
 from sentinelops.diagnose.bn import FAULT_STATES, DiagnosisNetwork
 from sentinelops.diagnose.inference import posterior
 from sentinelops.eval.dataset import HEALTHY, Dataset, ProbeTable
@@ -83,14 +89,21 @@ class DiagnosisReport:
 
 
 def detection_report(
-    scores: npt.ArrayLike, faulty: npt.ArrayLike, kinds: npt.ArrayLike
+    scores: npt.ArrayLike,
+    faulty: npt.ArrayLike,
+    kinds: npt.ArrayLike,
+    *,
+    threshold: float | None = None,
 ) -> DetectionReport:
-    """Tune the alert threshold both ways and measure it.
+    """Tune the alert threshold both ways and measure it, or measure a frozen one.
 
     Args:
         scores: Anomaly score of each window.
         faulty: Whether a fault affects the window's site (dataset label).
         kinds: Kind label of each window (``"healthy"`` or a fault kind).
+        threshold: ``None`` to tune the best-F1 threshold on these windows
+            (tune split). Otherwise the threshold chosen earlier, measured
+            as it is on held-out windows: both lines then use it.
 
     Raises:
         ValueError: If the inputs differ in length or lack faulty or healthy
@@ -103,13 +116,19 @@ def detection_report(
         raise ValueError(f"scores, labels and kinds differ in shape: {s.shape} {y.shape} {k.shape}")
     surge = k == SURGE
     real = y & ~surge
-    headline = tune_threshold(s, y)
+
+    def measure(labels: npt.NDArray[np.bool_]) -> DetectionMetrics:
+        if threshold is None:
+            return tune_threshold(s, labels)
+        return evaluate(s, labels, threshold)
+
+    headline = measure(y)
     alerts = s >= headline.threshold
     present = set(k[y].tolist())
     recall = {kind: float(alerts[k == kind].mean()) for kind in FAULT_STATES if kind in present}
     return DetectionReport(
         headline=headline,
-        surge_as_healthy=tune_threshold(s, real) if real.any() else None,
+        surge_as_healthy=measure(real) if real.any() else None,
         surge_alert_rate=float(alerts[surge].mean()) if surge.any() else 0.0,
         recall_by_kind=MappingProxyType(recall),
         n_windows=int(s.size),

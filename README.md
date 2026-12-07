@@ -214,6 +214,15 @@ threshold, the same with benign surges counted as false alarms, recall per
 fault kind, and how often the Bayesian network names the right fault given
 symptoms, probe results or both.
 
+For the final numbers, `--final` scores held-out test-split runs instead, at
+the alert threshold frozen in the agent (`--test-seeds`, default 1000-1005;
+the report uses all twenty, `--test-seeds 1000-1019`), so the threshold is
+never measured on the windows it was fitted to:
+
+```bash
+uv run sentinelops report-detection --final --test-seeds 1000-1019
+```
+
 ### Comparing agents
 
 Run SentinelOps and the threshold-rule baseline on the same tune-split
