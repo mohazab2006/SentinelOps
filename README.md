@@ -270,6 +270,20 @@ redo that tuning (it only ever uses tuning seeds):
 uv run sentinelops tune-baseline
 ```
 
+To check that every SentinelOps action can be traced to its evidence, and
+whether that evidence names the fault actually injected, audit its actions on
+a split:
+
+```bash
+uv run sentinelops audit-explanations --split test --final
+```
+
+Per family it counts the actions, those recorded in an incident, the fixes,
+the fixes that rest on a diagnosis and at least one probe, and the fixes whose
+most likely hypothesis matches an injected fault active at that moment, then lists
+the misses. The same runs report live detection: for each fault kind, how many
+injected faults opened an incident while active, and how fast.
+
 To see *how* the agents differ on one incident, replay a single scenario with
 each of them:
 

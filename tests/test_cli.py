@@ -181,6 +181,41 @@ def test_report_detection_refuses_seeds_from_another_split(
     assert problem in capsys.readouterr().err
 
 
+def test_audit_explanations_prints_the_audit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_audit(families: Any, seeds: Any, **kwargs: Any) -> list[Any]:
+        seen.update(families=list(families), seeds=list(seeds))
+        return []
+
+    monkeypatch.setattr(cli, "audit", fake_audit)
+    argv = ["audit-explanations", "--seeds", "100-101", "--families", "crash", "--workers", "1"]
+    assert cli.main(argv) == 0
+    assert seen == {"families": ["crash"], "seeds": [100, 101]}
+    out = capsys.readouterr().out
+    assert "tune split, 2 seeds per family | families: crash" in out
+    assert "evidence" in out
+
+
+@pytest.mark.parametrize(
+    ("args", "problem"),
+    [
+        (["--split", "test"], "pass --final"),
+        (["--seeds", "1000"], "not in the tune split"),
+        (["--workers", "0"], "--workers must be at least 1"),
+    ],
+)
+def test_audit_explanations_refuses_bad_arguments(
+    args: list[str], problem: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["audit-explanations", *args])
+    assert exit_info.value.code == 2
+    assert problem in capsys.readouterr().err
+
+
 def test_serve_starts_uvicorn_with_the_console(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

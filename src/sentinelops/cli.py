@@ -10,6 +10,8 @@ Subcommands:
   labelled tune-split runs, or (``--final``) on held-out test-split runs at
   the frozen alert threshold.
 * ``tune-baseline`` — tune the rules baseline's thresholds on the tuning split.
+* ``audit-explanations`` — check every SentinelOps action against the evidence
+  it was taken on, and whether that evidence names the injected fault.
 * ``experiment`` — run the report's experiments, save their runs, and draw
   every figure and table from them.
 * ``incident`` — replay one scenario with several agents and draw how each
@@ -32,6 +34,7 @@ from sentinelops.agent.sentinel import ALERT_THRESHOLD
 from sentinelops.baselines.tuning import format_tuning, tune
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.diagnose import fit_network
+from sentinelops.eval.audit import audit, format_audit
 from sentinelops.eval.dataset import Dataset, build_dataset
 from sentinelops.eval.experiments import (
     EXPERIMENTS,
@@ -246,6 +249,46 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers", type=int, default=None, metavar="N", help="processes (default: one per core)"
     )
     baseline.set_defaults(subparser=baseline)
+
+    audit_cmd = commands.add_parser(
+        "audit-explanations",
+        help="check every SentinelOps action against the evidence it was taken on",
+        description=(
+            "Run SentinelOps on every scenario of a split and check each action it "
+            "sends: is it recorded in an incident, does a fix rest on a diagnosis and "
+            "probes, and does that diagnosis name the fault actually injected?"
+        ),
+    )
+    audit_cmd.add_argument(
+        "--split",
+        type=Split,
+        choices=(Split.TUNE, Split.TEST),
+        default=Split.TUNE,
+        help="split to run (default: tune); test also needs --final",
+    )
+    audit_cmd.add_argument(
+        "--seeds",
+        type=parse_seeds,
+        metavar="LIST",
+        help="seeds per family, within the split (default: the whole split)",
+    )
+    audit_cmd.add_argument(
+        "--families",
+        nargs="+",
+        choices=FAMILIES,
+        default=list(FAMILIES),
+        metavar="FAMILY",
+        help="scenario families to include (default: all)",
+    )
+    audit_cmd.add_argument(
+        "--workers", type=int, default=None, metavar="N", help="processes (default: one per core)"
+    )
+    audit_cmd.add_argument(
+        "--final",
+        action="store_true",
+        help="allow the held-out test split (for the final results only)",
+    )
+    audit_cmd.set_defaults(subparser=audit_cmd)
 
     experiment = commands.add_parser(
         "experiment",
@@ -463,6 +506,28 @@ def _report_detection(args: argparse.Namespace) -> int:
     return 0
 
 
+def _audit_explanations(args: argparse.Namespace) -> int:
+    """Execute the ``audit-explanations`` subcommand."""
+    parser: argparse.ArgumentParser = args.subparser
+    if args.split is Split.TEST and not args.final:
+        parser.error("the test split is held out; pass --final to use it for the final results")
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be at least 1")
+    seeds = args.seeds if args.seeds is not None else list(SPLIT_SEEDS[args.split])
+    if (problem := _seeds_in(args.split, seeds)) is not None:
+        parser.error(problem)
+
+    def progress(done: int, total: int) -> None:
+        end = "" if done < total else "\n"
+        print(f"\rauditing: {done}/{total} runs", end=end, file=sys.stderr, flush=True)
+
+    runs = audit(args.families, seeds, workers=args.workers, progress=progress)
+    families = " ".join(args.families)
+    print(f"{args.split} split, {len(seeds)} seeds per family | families: {families}")
+    print(format_audit(runs))
+    return 0
+
+
 def _tune_baseline(args: argparse.Namespace) -> int:
     """Execute the ``tune-baseline`` subcommand."""
     parser: argparse.ArgumentParser = args.subparser
@@ -644,6 +709,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _report_detection(args)
     if args.command == "tune-baseline":
         return _tune_baseline(args)
+    if args.command == "audit-explanations":
+        return _audit_explanations(args)
     if args.command == "experiment":
         return _experiment(args)
     if args.command == "incident":

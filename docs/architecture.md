@@ -141,8 +141,8 @@ soon after a fix is not given the same fix again.
 ## Module map
 
 All code lives in the `sentinelops` package under `src/`; `cli.py` is the
-`sentinelops` command line (`run`, `report-detection`, `tune-baseline`, `compare`,
-`experiment`, `incident`, `serve`).
+`sentinelops` command line (`run`, `report-detection`, `tune-baseline`,
+`audit-explanations`, `compare`, `experiment`, `incident`, `serve`).
 
 | Package | Modules | Responsibility | Owner |
 |---|---|---|---|
@@ -160,6 +160,7 @@ All code lives in the `sentinelops` package under `src/`; `cli.py` is the
 | `baselines` (ablations) | `ablations` | SentinelOps with fixed probe order, or site-local forecasts | Mohamed |
 | `baselines` (tuning) | `tuning` | Tuning the rules baseline's thresholds on the tuning split | Mohamed |
 | `eval` | `harness`, `splits`, `dataset`, `report`, `runner`, `stats`, `experiments`, `figures` | Experiment harness, train/tune/test splits, labelled data, detection report, parallel runner, statistics, report experiments and figures | Mohamed |
+| `eval` (audit) | `audit` | Explanation audit: each SentinelOps action checked against its incident record and the injected faults | Mohamed |
 | `eval` (presets, incidents) | `presets`, `incident_data` | The autonomy-preset experiment; before-and-after incident series for figures and the console | Yassin |
 | `api` | `app`, `schemas`, `evaluation` | Console API: live runs, operator controls (holds, chaos, playback), evaluation views | Mohamed |
 | `web` | `src/` (React, TypeScript) | Operations console: live globe, operator controls, replay and evaluation views | Mohamed |
