@@ -2,6 +2,9 @@
 
 export type Status = "warmup" | "ok" | "watch" | "alert";
 
+/** What a server's own readings say: see `ServerState` in schemas.py. */
+export type ServerStatus = "ok" | "busy" | "down" | "idle" | "unknown";
+
 export interface SiteInfo {
   id: string;
   name: string;
@@ -51,6 +54,15 @@ export interface SiteState {
   status: Status;
 }
 
+/** One server at one tick, as monitoring sees it (never ground truth). */
+export interface ServerState {
+  site: string;
+  served_qps: number | null;
+  cpu: number | null;
+  mem: number | null;
+  status: ServerStatus;
+}
+
 export type EventRecord = { tick: number; event: string } & Record<
   string,
   string | number | boolean | null
@@ -84,6 +96,8 @@ export interface IncidentView {
   hypotheses: Hypothesis[];
   history: PhaseStep[];
   handoff: Handoff | null;
+  /** The server the most likely hypothesis names, if it is a server fault. */
+  suspect?: string | null;
 }
 
 export interface ApprovalView {
@@ -125,6 +139,7 @@ export interface TickFrame {
   type: "tick";
   tick: number;
   sites: Record<string, SiteState>;
+  servers?: Record<string, ServerState>;
   events: EventRecord[];
   incidents: IncidentView[];
   approvals: ApprovalView[];

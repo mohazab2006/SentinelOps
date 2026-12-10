@@ -22,12 +22,16 @@ const TONE: Record<Marker["tone"], string> = {
 const FINAL = new Set(["succeeded", "failed", "blocked", "rejected"]);
 const REPLAY_TICKS_PER_SECOND = 60;
 
-/** Moments worth jumping to: injections, holds, finished actions, opened incidents. */
+/**
+ * Moments worth jumping to: injections, holds, finished actions, opened incidents, and
+ * the moment an incident's diagnosis first names a server (it opens on a whole site).
+ */
 function markers(frames: TickFrame[]): Marker[] {
   const out: Marker[] = [];
   let chaos = 0;
   let holds = new Set<string>();
   const incidents = new Set<number>();
+  const suspects = new Map<number, string>();
   frames.forEach((frame, index) => {
     const { tick } = frame;
     for (const c of frame.chaos.slice(chaos)) {
@@ -44,6 +48,15 @@ function markers(frames: TickFrame[]): Marker[] {
       if (!incidents.has(incident.id)) {
         incidents.add(incident.id);
         out.push({ index, tick, tone: "incident", text: `incident opened on ${incident.site}` });
+      }
+      if (incident.suspect && suspects.get(incident.id) !== incident.suspect) {
+        suspects.set(incident.id, incident.suspect);
+        out.push({
+          index,
+          tick,
+          tone: "incident",
+          text: `incident on ${incident.site}: ${incident.suspect} suspected`,
+        });
       }
     }
     for (const event of frame.events) {

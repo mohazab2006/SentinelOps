@@ -1,6 +1,7 @@
 import type {
   ChaosView,
   RegionInfo,
+  ServerState,
   SiteInfo,
   SiteState,
   TickFrame,
@@ -56,17 +57,30 @@ export function catchment(region: RegionInfo, sites: Record<string, SiteState>):
 
 /**
  * One leg of a region's traffic on the map: from the region to the site it reaches
- * ("traffic"), into a withdrawn site it bounces off ("blocked"), or on from a
+ * ("traffic"), into a site still announced whose servers are all down, where its
+ * queries fail ("dead"), into a withdrawn site it bounces off ("blocked"), or on from a
  * withdrawn or partly withdrawn site to the next site that takes it ("reroute").
  */
 export interface Hop {
-  kind: "traffic" | "blocked" | "reroute";
+  kind: "traffic" | "dead" | "blocked" | "reroute";
   from: { lat: number; lon: number };
   to: SiteInfo;
 }
 
+/**
+ * Whether every server of `site` reads as down: it is still announced, so anycast keeps
+ * sending it queries, but nothing there answers them.
+ */
+export function allDown(site: SiteInfo, servers: Record<string, ServerState>): boolean {
+  return site.servers.length > 0 && site.servers.every((id) => servers[id]?.status === "down");
+}
+
 /** Every region's route through its site order, with failovers shown as bounces. */
-export function hops(topology: TopologyInfo, sites: Record<string, SiteState>): Hop[] {
+export function hops(
+  topology: TopologyInfo,
+  sites: Record<string, SiteState>,
+  servers: Record<string, ServerState> = {},
+): Hop[] {
   const byId = new Map(topology.sites.map((s) => [s.id, s]));
   const out: Hop[] = [];
   const seen = new Set<string>();
@@ -79,7 +93,14 @@ export function hops(topology: TopologyInfo, sites: Record<string, SiteState>): 
       if (!site) continue;
       const weight = weightOf(sites, id);
       const viaSite = fromKey.startsWith("site:");
-      const kind = weight <= 0 ? "blocked" : viaSite ? "reroute" : "traffic";
+      const kind =
+        weight <= 0
+          ? "blocked"
+          : allDown(site, servers)
+            ? "dead"
+            : viaSite
+              ? "reroute"
+              : "traffic";
       const key = `${fromKey}>${id}:${kind}`; // regions sharing a failover share its arc
       if (!seen.has(key)) {
         seen.add(key);

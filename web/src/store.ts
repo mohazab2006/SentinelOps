@@ -15,6 +15,7 @@ import {
   type RunFinished,
   type RunRequest,
   type RunStarted,
+  type ServerState,
   type SiteState,
   type TickFrame,
   type TopologyInfo,
@@ -32,6 +33,7 @@ const EVENT_HISTORY = 40;
 interface Shown {
   tick: number;
   sites: Record<string, SiteState>;
+  servers: Record<string, ServerState>;
   events: EventRecord[];
   incidents: IncidentView[];
   approvals: ApprovalView[];
@@ -51,7 +53,7 @@ interface ConsoleState extends Shown {
   frames: TickFrame[];
   /** Index of the replayed frame, or `null` to follow the run live. */
   cursor: number | null;
-  /** The site whose detail panel is open. */
+  /** The site or server whose detail panel is open. */
   selected: string | null;
   paused: boolean;
   speed: number;
@@ -73,13 +75,15 @@ interface ConsoleState extends Shown {
   setSpeed: (speed: number) => void;
   /** Replay frame `index`, or follow the run live again with `null`. */
   seek: (index: number | null) => void;
-  select: (site: string | null) => void;
+  /** Open the panel of a site or one server (`null` closes it). */
+  select: (target: string | null) => void;
   setView: (view: View) => void;
 }
 
 const EMPTY: Shown = {
   tick: -1,
   sites: {},
+  servers: {},
   events: [],
   incidents: [],
   approvals: [],
@@ -112,6 +116,7 @@ export function shownAt(frames: TickFrame[], index: number): Shown {
   return {
     tick: frame.tick,
     sites: frame.sites,
+    servers: frame.servers ?? {},
     events,
     incidents: frame.incidents,
     approvals: frame.approvals,
@@ -305,7 +310,7 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
-    select: (site) => set({ selected: site }),
+    select: (target) => set({ selected: target }),
 
     setView: (view) => set({ view }),
   };

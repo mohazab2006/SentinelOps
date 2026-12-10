@@ -6,10 +6,11 @@ import countries110m from "world-atlas/countries-110m.json";
 import type { Topology } from "topojson-specification";
 import type { FeatureCollection } from "geojson";
 
-import type { HoldView, SiteInfo, Status } from "../api";
+import type { HoldView, ServerState, SiteInfo, Status } from "../api";
 import { useConsole } from "../store";
-import { IDLE_COLOR, STATUS_COLOR, STATUS_LABEL } from "../status";
+import { IDLE_COLOR, SERVER_COLOR, SERVER_LABEL, STATUS_COLOR } from "../status";
 import {
+  allDown,
   hops,
   markKey,
   serverMarks,
@@ -90,15 +91,17 @@ const ATTACK_AIR = "#f43f5e";
 const HELD = "#38bdf8"; // sky-400, the hold colour in the panels
 const AGENT = "#f4f4f5"; // zinc-100: the agent is probing or acting on this server
 
-/** Colour of a server's column for its mark; unmarked servers take their site's status colour. */
+/** Colour of a server's column for its mark; unmarked servers take their own status colour. */
 const MARK_COLOUR: Record<Exclude<ServerMark, null>, string> = {
   fault: ATTACK,
   held: HELD,
   agent: AGENT,
 };
-// A site's servers stand this far apart (degrees along the ground), as thin columns.
-const SERVER_SPACING = 0.75;
-const SERVER_RADIUS = 0.6;
+// A site's servers stand this far apart (degrees along the ground), as thin round
+// columns: twice the radius plus a clear gap, so two tall red neighbours never merge.
+const SERVER_SPACING = 1.0;
+const SERVER_RADIUS = 0.28;
+const SERVER_SIDES = 32; // smooth cylinders (globe.gl's default is 12 facets)
 
 // Layer accessors live outside the component: globe.gl rebuilds a layer whenever an
 // accessor is a new function, and rebuilding the land hexes every tick is expensive.
@@ -110,7 +113,9 @@ const serverLabel = (p: object) => (p as ServerPoint).label;
 const ARC_STYLE = {
   traffic: { colour: ["rgba(56,189,248,0.08)", "rgba(56,189,248,0.6)"], dash: 0.08, gap: 0.1, time: 4000, stroke: 0.22 },
   blocked: { colour: ["rgba(161,161,170,0.1)", "rgba(161,161,170,0.7)"], dash: 0.05, gap: 0.05, time: 3000, stroke: 0.2 },
-  reroute: { colour: ["rgba(161,161,170,0.6)", "rgba(56,189,248,1)"], dash: 0.22, gap: 0.08, time: 1200, stroke: 0.6 },
+  reroute: { colour: ["rgba(161,161,170,0.6)", "rgba(56,189,248,1)"], dash: 0.22, gap: 0.08, time: 1000, stroke: 0.75 },
+  // Queries still routed to a site whose servers are all down: they arrive and fail.
+  dead: { colour: ["rgba(251,113,133,0.12)", "rgba(251,113,133,1)"], dash: 0.1, gap: 0.05, time: 650, stroke: 0.6 },
   surge: { colour: ["rgba(251,191,36,0.05)", "rgba(251,191,36,0.9)"], dash: 0.25, gap: 0.1, time: 1600, stroke: 0.35 },
   attack: { colour: ["rgba(251,113,133,0.05)", "rgba(251,113,133,1)"], dash: 0.3, gap: 0.08, time: 900, stroke: 0.5 },
 } as const;
@@ -227,34 +232,76 @@ const angleDeg = (a: { lat: number; lon: number }, b: { lat: number; lon: number
 /**
  * Every server as its own column, side by side across its site: red and tall where a
  * fault is in effect on it, sky blue while held, white while the agent probes or acts
- * on it, and otherwise its site's status colour (raised while the site alerts).
+ * on it, and otherwise the colour of its own readings (raised while down or busy), so
+ * a crashed server and the sibling overloaded by its traffic can be told apart.
  */
 function serverPoints(
   points: SitePoint[],
   marks: ReturnType<typeof serverMarks>,
+  states: Record<string, ServerState>,
 ): ServerPoint[] {
   return points.flatMap((site) => {
     const servers = [...site.servers].sort();
     const step = SERVER_SPACING / Math.max(0.2, Math.cos(site.lat * DEG));
     return servers.map((id, i) => {
       const { mark, detail } = marks[id] ?? { mark: null, detail: "" };
-      const status = site.status ? STATUS_LABEL[site.status].toLowerCase() : "idle";
+      const own = site.status ? states[id]?.status : undefined;
+      const status = own ? SERVER_LABEL[own].toLowerCase() : "no run";
       return {
         id,
         site: site.id,
         lat: site.lat,
         lon: site.lon + (i - (servers.length - 1) / 2) * step,
-        colour: mark ? MARK_COLOUR[mark] : color(site),
+        colour: mark ? MARK_COLOUR[mark] : own ? SERVER_COLOR[own] : color(site),
         altitude:
-          mark === "fault" ? 0.13 : site.status === "alert" ? 0.1 : mark === "agent" ? 0.07 : 0.04,
-        label: `${id} · ${site.name}: ${detail || status}. Click for the site's details.`,
+          mark === "fault" || own === "down"
+            ? 0.13
+            : own === "busy"
+              ? 0.1
+              : mark === "agent"
+                ? 0.07
+                : 0.04,
+        label: `${id} · ${site.name}: ${detail || status}. Click for this server's details.`,
       };
     });
   });
 }
 
 /** Arcs, tags and rings for the threats in effect, plus every region's routed traffic. */
-function layers(points: SitePoint[], list: Threat[], routes: Hop[], holds: HoldView[]) {
+/**
+ * What a site's own servers say, for its tag: every server down while the site is still
+ * announced (its queries fail), or some down with their load landing on the rest.
+ */
+function serverNotes(
+  points: SitePoint[],
+  states: Record<string, ServerState>,
+): Map<string, { note: string; colour: string; dead: boolean }> {
+  const out = new Map<string, { note: string; colour: string; dead: boolean }>();
+  for (const site of points) {
+    const ids = [...site.servers].sort();
+    const down = ids.filter((id) => states[id]?.status === "down");
+    if (!down.length) continue;
+    if (allDown(site, states)) {
+      out.set(site.id, { note: "ALL SERVERS DOWN · QUERIES FAILING", colour: ATTACK, dead: true });
+      continue;
+    }
+    const up = ids.filter((id) => !down.includes(id));
+    out.set(site.id, {
+      note: `${down.join(", ").toUpperCase()} DOWN · LOAD ON ${up.join(", ").toUpperCase()}`,
+      colour: SURGE,
+      dead: false,
+    });
+  }
+  return out;
+}
+
+function layers(
+  points: SitePoint[],
+  list: Threat[],
+  routes: Hop[],
+  holds: HoldView[],
+  states: Record<string, ServerState>,
+) {
   const arcs: Arc[] = routes.map(({ kind, from, to }) => ({
     kind,
     startLat: from.lat,
@@ -308,6 +355,22 @@ function layers(points: SitePoint[], list: Threat[], routes: Hop[], holds: HoldV
         colour,
         place: "below",
       });
+    }
+  }
+  // What the servers' own readings say: a dead site overrides everything; a partial
+  // outage adds where the load went to the fault's name ("SERVER CRASH · OTT-1 · LOAD ON OTT-2").
+  for (const [id, server] of serverNotes(points, states)) {
+    const site = points.find((p) => p.id === id);
+    if (!site) continue;
+    const current = notes.get(id);
+    if (server.dead) {
+      notes.set(id, { note: server.note, colour: server.colour });
+      rings.push({ lat: site.lat, lon: site.lon, colour: ATTACK });
+    } else if (current && current.colour !== REROUTE) {
+      const load = server.note.slice(server.note.indexOf("LOAD ON"));
+      notes.set(id, { ...current, note: `${current.note} · ${load}` });
+    } else if (!current) {
+      notes.set(id, { note: server.note, colour: server.colour });
     }
   }
   // A hold is named on its site, unless something more urgent already is.
@@ -380,20 +443,24 @@ export function Globe() {
   // Each region's queries follow its site order, as the simulator routes them. The layers
   // are rebuilt only when a route, a threat or a status changes, not every tick, so the
   // dashes keep flowing smoothly.
-  const routes = live && topology ? hops(topology, sites) : [];
+  const serverStates = useConsole((s) => s.servers);
+  const routes = live && topology ? hops(topology, sites, serverStates) : [];
   const routeKey = routes.map((h) => `${h.kind}:${h.from.lat},${h.from.lon}>${h.to.id}`).join(",");
   const statuses = points.map((p) => `${p.id}:${p.status}`).join(",");
   const holdKey = holds.map((h) => h.target).join(",");
-  const key = `${routeKey}|${threatKey(list)}|${statuses}|${holdKey}`;
+  const serverKey = Object.entries(serverStates)
+    .map(([id, state]) => `${id}:${state.status}`)
+    .join(",");
+  const key = `${routeKey}|${threatKey(list)}|${statuses}|${holdKey}|${serverKey}`;
   const { arcs, rings, tags } = useMemo(
-    () => layers(points, list, routes, holds),
+    () => layers(points, list, routes, holds, serverStates),
     [key], // `key` covers everything the layers depend on
   );
   // Server columns, from the frame shown (live or replayed); rebuilt only when a mark changes.
   const marks = serverMarks(topology, frames, cursor ?? frames.length - 1);
   const servers = useMemo(
-    () => serverPoints(points, marks),
-    [statuses, markKey(marks)], // the marks and statuses are all the columns depend on
+    () => serverPoints(points, marks, serverStates),
+    [statuses, serverKey, markKey(marks)], // marks and statuses are all the columns depend on
   );
   const tagCache = useRef(new Map<string, HTMLDivElement>());
 
@@ -454,9 +521,10 @@ export function Globe() {
           pointColor={serverColour}
           pointAltitude={serverAltitude}
           pointRadius={SERVER_RADIUS}
+          pointResolution={SERVER_SIDES}
           pointsTransitionDuration={300}
           pointLabel={serverLabel}
-          onPointClick={(p) => select((p as ServerPoint).site)}
+          onPointClick={(p) => select((p as ServerPoint).id)}
           arcsData={arcs}
           arcColor={arcColour}
           arcDashLength={arcDash}

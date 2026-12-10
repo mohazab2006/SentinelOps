@@ -563,6 +563,18 @@ site panel's readings, the agent's diagnosis, probes and actions. Replay
 needs nothing from the server; controls used while replaying still act on
 the live run.
 
+**Servers.** Each `tick` frame also carries every server's own readings
+(queries served, CPU and memory, from monitoring, never ground truth) and a
+status read from them in `api/app.py`: down when it answers nothing while its
+site has traffic, busy at 90% CPU or 85% memory, idle while its site is
+withdrawn. So a crashed server and the sibling overloaded by its queries look
+different on the globe and in the site table, and clicking a server opens its
+own panel. Incidents still open on a site (the detector scores sites), but
+each carries `suspect`, the server its most likely hypothesis names. When
+every server of a site still announced is down, the globe draws the queries
+still routed there as failing, until a withdrawal bounces them to the next
+site.
+
 **Evaluation view.** `GET /api/compare?family=crash&seed=100` replays one
 scenario with no agent, the rules and SentinelOps, recording each run with
 `eval/incident_data.py`, and returns their before-and-after incident series

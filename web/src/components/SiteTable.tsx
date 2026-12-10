@@ -1,6 +1,9 @@
+import { CaretRight } from "@phosphor-icons/react";
+import { Fragment, useState } from "react";
+
 import type { SiteState, Status } from "../api";
 import { useConsole } from "../store";
-import { STATUS_COLOR, STATUS_LABEL } from "../status";
+import { SERVER_COLOR, SERVER_LABEL, STATUS_COLOR, STATUS_LABEL } from "../status";
 
 const DASH = "—";
 
@@ -35,10 +38,19 @@ function ScoreBar({ state, threshold }: { state: SiteState | undefined; threshol
   );
 }
 
-/** Live telemetry of every site, worst first. */
+/** Live telemetry of every site, worst first; each site opens to list its servers. */
 export function SiteTable() {
   const topology = useConsole((s) => s.topology);
   const sites = useConsole((s) => s.sites);
+  const servers = useConsole((s) => s.servers);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggle = (id: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const threshold = useConsole((s) => s.options?.alert_threshold ?? 0.55);
   const selected = useConsole((s) => s.selected);
   const select = useConsole((s) => s.select);
@@ -72,9 +84,15 @@ export function SiteTable() {
           const state = sites[site.id];
           const status = state?.status;
           const pulsing = status === "alert" || status === "watch";
+          const ids = [...site.servers].sort();
+          const expanded = open.has(site.id);
+          // Servers whose own readings look wrong, named under the site ("ott-1 down").
+          const troubled = ids
+            .filter((id) => servers[id]?.status === "down" || servers[id]?.status === "busy")
+            .map((id) => `${id} ${servers[id].status}`);
           return (
+            <Fragment key={site.id}>
             <tr
-              key={site.id}
               tabIndex={0}
               aria-selected={selected === site.id}
               onClick={() => select(selected === site.id ? null : site.id)}
@@ -86,7 +104,22 @@ export function SiteTable() {
               className={`cursor-pointer transition-colors hover:bg-zinc-900/70 ${selected === site.id ? "bg-zinc-900" : ""}`}
             >
               <td className="py-2">
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggle(site.id);
+                    }}
+                    aria-expanded={expanded}
+                    aria-label={`${expanded ? "Hide" : "Show"} ${site.name}'s servers`}
+                    className="-ml-1 rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                  >
+                    <CaretRight
+                      size={11}
+                      className={`transition-transform duration-200 ${expanded ? "rotate-90" : ""}`}
+                    />
+                  </button>
                   <span
                     className={`size-2 shrink-0 rounded-full ${pulsing ? "breathe" : ""}`}
                     style={{ background: status ? STATUS_COLOR[status] : "#3f3f46" }}
@@ -97,6 +130,7 @@ export function SiteTable() {
                       {status ? STATUS_LABEL[status] : site.id}
                       {state && !state.announced ? " · withdrawn" : ""}
                       {held.has(site.id) ? ` · ${held.get(site.id)}` : ""}
+                      {troubled.length ? ` · ${troubled.join(", ")}` : ""}
                     </div>
                   </div>
                 </div>
@@ -114,6 +148,48 @@ export function SiteTable() {
                 <ScoreBar state={state} threshold={threshold} />
               </td>
             </tr>
+            {expanded &&
+              ids.map((id) => {
+                const server = servers[id];
+                return (
+                  <tr
+                    key={id}
+                    tabIndex={0}
+                    aria-selected={selected === id}
+                    onClick={() => select(selected === id ? null : id)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter" && e.key !== " ") return;
+                      e.preventDefault();
+                      select(selected === id ? null : id);
+                    }}
+                    className={`cursor-pointer border-t-0 text-xs transition-colors hover:bg-zinc-900/70 ${selected === id ? "bg-zinc-900" : ""}`}
+                  >
+                    <td className="py-1.5 pl-7">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="size-1.5 shrink-0 rounded-full"
+                          style={{ background: server ? SERVER_COLOR[server.status] : "#3f3f46" }}
+                        />
+                        <span className="font-mono text-zinc-200">{id}</span>
+                        <span className="text-zinc-500">
+                          {server ? SERVER_LABEL[server.status] : "no data"}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-1.5 text-right font-mono tabular-nums text-zinc-400">
+                      {number(server?.served_qps ?? null)}
+                    </td>
+                    <td
+                      colSpan={3}
+                      className="py-1.5 pl-3 text-right font-mono tabular-nums text-zinc-500"
+                    >
+                      {server?.cpu == null ? "cpu —" : `cpu ${Math.round(server.cpu * 100)}%`}
+                      {server?.mem == null ? " · mem —" : ` · mem ${Math.round(server.mem * 100)}%`}
+                    </td>
+                  </tr>
+                );
+              })}
+            </Fragment>
           );
         })}
       </tbody>
