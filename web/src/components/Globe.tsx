@@ -8,7 +8,8 @@ import type { FeatureCollection } from "geojson";
 
 import type { HoldView, ServerState, SiteInfo, Status } from "../api";
 import { useConsole } from "../store";
-import { IDLE_COLOR, SERVER_COLOR, SERVER_LABEL, STATUS_COLOR } from "../status";
+import { BLOCK_HEIGHT, serverBlock, sitePad } from "../serverModels";
+import { IDLE_COLOR, SERVER_COLOR, SERVER_LABEL, STATUS_COLOR, STATUS_LABEL } from "../status";
 import {
   allDown,
   hops,
@@ -34,14 +35,19 @@ interface SitePoint extends SiteInfo {
   status: Status | null;
 }
 
-/** One server's column, standing beside its site's other servers. */
+/**
+ * One 3D object on the globe: a server's block, standing beside its site's other
+ * servers, or the hexagonal pad under a site's servers.
+ */
 interface ServerPoint {
+  kind: "server" | "pad";
   id: string;
   site: string;
   lat: number;
   lon: number;
   colour: string;
-  altitude: number;
+  /** Block height in globe units (pads ignore it). */
+  height: number;
   label: string;
 }
 
@@ -97,19 +103,21 @@ const MARK_COLOUR: Record<Exclude<ServerMark, null>, string> = {
   held: HELD,
   agent: AGENT,
 };
-// A site's servers stand this far apart (degrees along the ground), as thin round
-// columns: twice the radius plus a clear gap, so two tall red neighbours never merge.
-const SERVER_SPACING = 1.0;
-const SERVER_RADIUS = 0.28;
-const SERVER_SIDES = 32; // smooth cylinders (globe.gl's default is 12 facets)
+// A site's servers stand this far apart (degrees along the ground): a block is about
+// 0.95 degrees wide, so neighbours keep a clear gap even when both are tall and red.
+const SERVER_SPACING = 1.25;
 
 // Layer accessors live outside the component: globe.gl rebuilds a layer whenever an
 // accessor is a new function, and rebuilding the land hexes every tick is expensive.
 const landColor = () => "rgba(125, 211, 252, 0.13)";
 const color = (p: SitePoint) => (p.status ? STATUS_COLOR[p.status] : IDLE_COLOR);
-const serverColour = (p: object) => (p as ServerPoint).colour;
-const serverAltitude = (p: object) => (p as ServerPoint).altitude;
+const serverModel = (p: object) => {
+  const point = p as ServerPoint;
+  return point.kind === "pad" ? sitePad(point.colour) : serverBlock(point.colour, point.height);
+};
 const serverLabel = (p: object) => (p as ServerPoint).label;
+const groundLevel = () => 0.002;
+const facesUp = () => true;
 const ARC_STYLE = {
   traffic: { colour: ["rgba(56,189,248,0.08)", "rgba(56,189,248,0.6)"], dash: 0.08, gap: 0.1, time: 4000, stroke: 0.22 },
   blocked: { colour: ["rgba(161,161,170,0.1)", "rgba(161,161,170,0.7)"], dash: 0.05, gap: 0.05, time: 3000, stroke: 0.2 },
@@ -230,9 +238,9 @@ const angleDeg = (a: { lat: number; lon: number }, b: { lat: number; lon: number
   ) / DEG;
 
 /**
- * Every server as its own column, side by side across its site: red and tall where a
- * fault is in effect on it, sky blue while held, white while the agent probes or acts
- * on it, and otherwise the colour of its own readings (raised while down or busy), so
+ * Every server as its own block, side by side on its site's pad: red and tallest where
+ * a fault is in effect on it, sky blue while held, white while the agent probes or acts
+ * on it, and otherwise the colour of its own readings (taller while down or busy), so
  * a crashed server and the sibling overloaded by its traffic can be told apart.
  */
 function serverPoints(
@@ -243,27 +251,38 @@ function serverPoints(
   return points.flatMap((site) => {
     const servers = [...site.servers].sort();
     const step = SERVER_SPACING / Math.max(0.2, Math.cos(site.lat * DEG));
-    return servers.map((id, i) => {
+    const pad: ServerPoint = {
+      kind: "pad",
+      id: site.id,
+      site: site.id,
+      lat: site.lat,
+      lon: site.lon,
+      colour: color(site),
+      height: 0,
+      label: `${site.name}: ${site.status ? STATUS_LABEL[site.status].toLowerCase() : "no run"}. Click for the site's details.`,
+    };
+    return [pad, ...servers.map((id, i): ServerPoint => {
       const { mark, detail } = marks[id] ?? { mark: null, detail: "" };
       const own = site.status ? states[id]?.status : undefined;
       const status = own ? SERVER_LABEL[own].toLowerCase() : "no run";
       return {
+        kind: "server",
         id,
         site: site.id,
         lat: site.lat,
         lon: site.lon + (i - (servers.length - 1) / 2) * step,
         colour: mark ? MARK_COLOUR[mark] : own ? SERVER_COLOR[own] : color(site),
-        altitude:
+        height:
           mark === "fault" || own === "down"
-            ? 0.13
+            ? BLOCK_HEIGHT.alert
             : own === "busy"
-              ? 0.1
+              ? BLOCK_HEIGHT.busy
               : mark === "agent"
-                ? 0.07
-                : 0.04,
+                ? BLOCK_HEIGHT.agent
+                : BLOCK_HEIGHT.calm,
         label: `${id} · ${site.name}: ${detail || status}. Click for this server's details.`,
       };
-    });
+    })];
   });
 }
 
@@ -515,16 +534,14 @@ export function Globe() {
           hexPolygonResolution={3}
           hexPolygonMargin={0.35}
           hexPolygonColor={landColor}
-          pointsData={servers}
-          pointLat="lat"
-          pointLng="lon"
-          pointColor={serverColour}
-          pointAltitude={serverAltitude}
-          pointRadius={SERVER_RADIUS}
-          pointResolution={SERVER_SIDES}
-          pointsTransitionDuration={300}
-          pointLabel={serverLabel}
-          onPointClick={(p) => select((p as ServerPoint).id)}
+          objectsData={servers}
+          objectLat="lat"
+          objectLng="lon"
+          objectAltitude={groundLevel}
+          objectFacesSurfaces={facesUp}
+          objectThreeObject={serverModel}
+          objectLabel={serverLabel}
+          onObjectClick={(p) => select((p as ServerPoint).id)}
           arcsData={arcs}
           arcColor={arcColour}
           arcDashLength={arcDash}

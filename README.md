@@ -89,10 +89,13 @@ agent and autonomy preset first.
   </tr>
 </table>
 
-**Watching a run.** The globe streams every tick. Each site stands as one
-column per server: a site's columns turn amber when the detector flags one
-window and red once the alert persists, and a single server's column turns
-blue while it is on hold and white while the agent probes or acts on it. The
+**Watching a run.** The globe streams every tick. Each site is a hexagonal pad
+in its detector status (amber when the detector flags one window, red once the
+alert persists) with one block per server on it, coloured by that server's own
+readings: green healthy, amber busy (near-full CPU or memory, e.g. carrying a
+crashed sibling's queries), red down, grey while its site is withdrawn; blue
+while it is on hold and white while the agent probes or acts on it. Clicking a
+pad opens the site, clicking a block opens that server. The
 large numbers
 over the map count healthy and alerting sites, open incidents and requests
 waiting for you. The Incidents panel follows each incident the SentinelOps
@@ -104,7 +107,7 @@ which the agent never sees: each client region's queries following its anycast
 route (bouncing off a withdrawn site to the next one), a DDoS flood as red
 attack traffic from the region into the sites it overloads, a legitimate surge
 in amber, and a red ring wherever a server or site has failed, with the failed
-server's own column raised in red. The camera flies
+server's own block raised in red. The camera flies
 to whatever was hit, and a banner names the fault, so you can check the agent's
 diagnosis against it.
 
