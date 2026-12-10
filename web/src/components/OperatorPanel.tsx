@@ -4,11 +4,6 @@ import { useState, type FormEvent } from "react";
 import { label } from "../labels";
 import { useConsole } from "../store";
 
-/** Drop focus from a submitted form's button, so Space goes back to pausing the run. */
-const releaseFocus = () => {
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-};
-
 const SPEEDS = [10, 20, 50, 100];
 const NONE: never[] = []; // a stable empty list: a new [] per render would re-render forever
 
@@ -82,8 +77,6 @@ function Chaos({ live }: { live: boolean }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (choice && chosen) inject(choice.kind, chosen);
-    // Let go of the button: the next Space should pause the run, not inject again.
-    releaseFocus();
   };
 
   return (
@@ -147,7 +140,6 @@ function Holds({ live }: { live: boolean }) {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!covered) hold(target, reason);
-    releaseFocus();
   };
 
   return (

@@ -58,7 +58,21 @@ export function useShortcuts() {
       }
       event.preventDefault();
     };
+    // A mouse click leaves the clicked button or row focused, and Space on it would press
+    // it again (start, stop or inject a second time) instead of pausing. So after a mouse
+    // click, let go of focus; keyboard users who Tab to a control keep it (detail 0).
+    const onClick = (event: MouseEvent) => {
+      if (event.detail === 0) return;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && !TYPING.has(focused.tagName) && !focused.isContentEditable) {
+        focused.blur();
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("click", onClick);
+    };
   }, []);
 }
