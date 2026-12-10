@@ -78,6 +78,8 @@ from sentinelops.api.schemas import (
     Release,
     RunFinished,
     RunStarted,
+    ServerState,
+    ServerStatus,
     SiteInfo,
     SiteState,
     Status,
@@ -92,7 +94,7 @@ from sentinelops.scenarios import FAMILIES, Scenario, generate
 from sentinelops.scenarios.families import DEFAULT_HORIZON, PATH_LOSS_SEVERITY_RANGE
 from sentinelops.sim.env import DnsEnv
 from sentinelops.sim.faults import Fault, FaultKind
-from sentinelops.sim.telemetry import Observation, SiteTelemetry
+from sentinelops.sim.telemetry import Observation, ServerTelemetry, SiteTelemetry
 from sentinelops.sim.topology import ServerId, SiteId, Topology, default_topology
 
 VISIBLE_EVENTS = frozenset({"action", "probe_started", "probe_result"})
@@ -115,6 +117,15 @@ CHAOS_SEVERITY = 0.8
 
 CHAOS_DURATION = 400
 """Ticks an injected path loss, flood or surge lasts; other faults last until fixed."""
+
+BUSY_CPU = 0.9
+"""A server at this CPU utilisation or above shows as busy (healthy load is ~0.6)."""
+
+BUSY_MEM = 0.85
+"""A server at this memory utilisation or above shows as busy (a leak climbs to 0.9)."""
+
+DOWN_SITE_QPS = 100.0
+"""A server serving nothing shows as down only while its site receives at least this load."""
 
 _SERVER_KINDS = (FaultKind.CRASH, FaultKind.EXHAUSTION, FaultKind.HARDWARE)
 _SITE_KINDS = (FaultKind.PATH_LOSS, FaultKind.SITE_OUTAGE)
@@ -159,14 +170,37 @@ def _fail_ratio(telemetry: SiteTelemetry) -> float | None:
     return failed / (ok + failed) if ok + failed > 0 else 0.0
 
 
+def server_status(server: ServerTelemetry, site: SiteTelemetry) -> ServerStatus | None:
+    """What one server's readings say about it, or ``None`` if they can't tell this tick.
+
+    A withdrawn site gets no traffic, so its servers are idle, not down. A
+    server is down when it answers nothing while its site receives traffic
+    (crashed, restarting, dead or being repaired: the load balancer still
+    counts its queries even when the host is unreachable). Busy means its CPU
+    or memory is near full: overloaded by its sibling's traffic, or leaking.
+    """
+    if not site.announced:
+        return "idle"
+    if server.served_qps is None:
+        return None
+    if server.served_qps <= 1.0 and (site.qps or 0.0) >= DOWN_SITE_QPS:
+        return "down"
+    if (server.cpu or 0.0) >= BUSY_CPU or (server.mem or 0.0) >= BUSY_MEM:
+        return "busy"
+    return "ok"
+
+
 def incident_view(record: IncidentRecord) -> IncidentView:
     """Describe one incident for the console."""
     hypotheses: list[Hypothesis] = []
+    suspect: str | None = None
     if record.belief is not None:
         ranked = sorted(record.belief.kinds().items(), key=lambda item: (-item[1], item[0]))
         hypotheses = [
             Hypothesis(kind=kind, probability=p) for kind, p in ranked if p >= MIN_SHOWN_PROBABILITY
         ]
+        best, _ = record.belief.best()
+        suspect = best.server
     handoff = None
     if record.handoff is not None:
         data = record.handoff.data
@@ -186,6 +220,7 @@ def incident_view(record: IncidentRecord) -> IncidentView:
         hypotheses=hypotheses,
         history=[PhaseStep(tick=h.tick, phase=h.phase, reason=h.reason) for h in record.history],
         handoff=handoff,
+        suspect=suspect,
     )
 
 
@@ -238,6 +273,7 @@ class LiveRun:
         self.threshold = threshold
         self._obs: Observation | None = None
         self._streak: dict[SiteId, int] = dict.fromkeys(topology.sites, 0)
+        self._server_status: dict[ServerId, ServerStatus] = {}
         self._events_seen = 0
 
     @property
@@ -258,6 +294,7 @@ class LiveRun:
         return TickFrame(
             tick=obs.tick,
             sites=self._sites(obs),
+            servers=self._servers(obs),
             events=self._new_events(),
             incidents=[incident_view(r) for r in getattr(self.agent, "incidents", ())],
             approvals=self._approvals(),
@@ -417,6 +454,24 @@ class LiveRun:
                 weight=telemetry.weight,
                 score=score,
                 status=self._status(site, score),
+            )
+        return states
+
+    def _servers(self, obs: Observation) -> dict[str, ServerState]:
+        states: dict[str, ServerState] = {}
+        for server in sorted(obs.servers):
+            telemetry = obs.servers[server]
+            site = self.topology.site_of(server)
+            # A missing reading keeps the last status rather than flickering to unknown.
+            status = server_status(telemetry, obs.sites[site])
+            if status is not None:
+                self._server_status[server] = status
+            states[server] = ServerState(
+                site=site,
+                served_qps=telemetry.served_qps,
+                cpu=telemetry.cpu,
+                mem=telemetry.mem,
+                status=self._server_status.get(server, "unknown"),
             )
         return states
 

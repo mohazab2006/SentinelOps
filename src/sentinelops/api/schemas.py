@@ -17,6 +17,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Status = Literal["warmup", "ok", "watch", "alert"]
+
+ServerStatus = Literal["ok", "busy", "down", "idle", "unknown"]
 """A site's state on the globe (see :class:`SiteState`)."""
 
 
@@ -91,6 +93,25 @@ class SiteState(_Message):
     status: Status
 
 
+class ServerState(_Message):
+    """One server at one tick, as monitoring sees it (never ground truth).
+
+    ``served_qps`` comes from the site's load balancer; ``cpu`` and ``mem``
+    from the host, ``None`` when it can't be reached or a reading is missing.
+    ``status`` reads them: ``"idle"`` while its site is withdrawn (no traffic
+    to serve); ``"down"`` when it serves nothing while its site receives
+    traffic; ``"busy"`` at :data:`~sentinelops.api.app.BUSY_CPU` CPU or
+    :data:`~sentinelops.api.app.BUSY_MEM` memory and above; ``"ok"``
+    otherwise; ``"unknown"`` before its first reading.
+    """
+
+    site: str
+    served_qps: float | None
+    cpu: float | None
+    mem: float | None
+    status: ServerStatus
+
+
 class Hypothesis(_Message):
     """One fault kind and how likely the agent thinks it is."""
 
@@ -119,8 +140,10 @@ class IncidentView(_Message):
     """One incident as the agent tracks it.
 
     ``hypotheses`` are the agent's latest diagnosis (kinds at 1% or more,
-    most likely first); ``action`` is what it is asking for, running or
-    verifying, if anything.
+    most likely first); ``suspect`` is the server its most likely hypothesis
+    names, if that is a server fault (``None`` for site-wide causes, a healthy
+    site, or before diagnosis); ``action`` is what it is asking for, running
+    or verifying, if anything.
     """
 
     id: int
@@ -132,6 +155,7 @@ class IncidentView(_Message):
     hypotheses: list[Hypothesis]
     history: list[PhaseStep]
     handoff: Handoff | None
+    suspect: str | None = None
 
 
 class ApprovalView(_Message):
@@ -183,7 +207,7 @@ class ChaosView(_Message):
 class TickFrame(_Message):
     """One simulated tick.
 
-    Every site's state, the operator-visible events, the agent's incidents
+    Every site's and server's state, the operator-visible events, the agent's incidents
     (empty for agents that don't track any) and the approval requests still
     waiting for the operator. ``active`` is ground truth for the operator's
     display (the faults in effect this tick, scheduled or injected and not yet
@@ -194,6 +218,7 @@ class TickFrame(_Message):
     tick: int
     sites: dict[str, SiteState]
     events: list[dict[str, str | int | float | bool | None]]
+    servers: dict[str, ServerState] = {}
     incidents: list[IncidentView] = []
     approvals: list[ApprovalView] = []
     holds: list[HoldView] = []

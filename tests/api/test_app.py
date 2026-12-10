@@ -25,6 +25,7 @@ from sentinelops.api.app import (
     chaos_fault,
     create_app,
     incident_view,
+    server_status,
 )
 from sentinelops.api.schemas import Decision, Hold, Inject, Notice, Playback, Release
 from sentinelops.detect import IsolationDetector, healthy_windows
@@ -32,6 +33,7 @@ from sentinelops.detect.features import WARMUP_TICKS
 from sentinelops.policy import Preset
 from sentinelops.scenarios import FAMILIES, Scenario
 from sentinelops.sim.faults import Fault, FaultKind
+from sentinelops.sim.telemetry import ServerTelemetry, SiteTelemetry
 from sentinelops.sim.topology import ServerId, SiteId, default_topology
 
 TOPO = default_topology()
@@ -334,6 +336,7 @@ def test_frames_carry_the_agents_incidents() -> None:
     assert incident.history[0].phase == "detected"
     assert incident.history[-1].reason == "recovery checklist passed"
     assert incident.hypotheses[0].kind == "crash"
+    assert incident.suspect == "lon-1"  # the diagnosis names the crashed server, not just London
     assert incident.handoff is None  # fixed on its own: nothing to hand over
     assert json.loads(frames[-1].model_dump_json())["incidents"][0]["site"] == "lon"
 
@@ -349,6 +352,7 @@ def test_an_escalated_incident_carries_its_handoff_report() -> None:
     assert view.handoff.recommendation.startswith("No specific recommendation")
     assert view.handoff.markdown == record.handoff.markdown
     assert view.hypotheses == []  # no diagnosis yet
+    assert view.suspect is None
     assert view.action is None
 
 
@@ -658,3 +662,54 @@ def test_a_waiting_approval_can_be_answered_after_rejoining(
             if message["type"] == "tick":
                 statuses += [e["status"] for e in message["events"] if e["event"] == "action"]
     assert statuses[:2] == ["approved", "running"]
+
+
+def _site(qps: float | None = 2500.0, *, announced: bool = True) -> SiteTelemetry:
+    return SiteTelemetry(qps, 8.0, 0.0, 0.0, qps, 0.0, announced, 1.0 if announced else 0.0)
+
+
+@pytest.mark.parametrize(
+    ("server", "site", "expected"),
+    [
+        (ServerTelemetry(0.6, 0.4, 1300.0), _site(), "ok"),
+        (ServerTelemetry(0.04, 0.15, 0.0), _site(), "down"),  # crashed: idle CPU, serving nothing
+        (ServerTelemetry(None, None, 0.0), _site(), "down"),  # dead host: no CPU or memory reading
+        (ServerTelemetry(1.0, 0.4, 2000.0), _site(), "busy"),  # carrying its sibling's load
+        (ServerTelemetry(0.7, 0.88, 900.0), _site(), "busy"),  # leaking memory
+        (ServerTelemetry(0.03, 0.3, 0.0), _site(announced=False), "idle"),  # withdrawn site
+        (ServerTelemetry(0.03, 0.3, 0.0), _site(qps=20.0), "ok"),  # nothing to serve is not down
+        (ServerTelemetry(0.6, 0.4, None), _site(), None),  # missing reading: can't tell
+    ],
+)
+def test_server_status_reads_a_servers_own_telemetry(
+    server: ServerTelemetry, site: SiteTelemetry, expected: str | None
+) -> None:
+    assert server_status(server, site) == expected
+
+
+def test_frames_tell_a_crashed_server_from_its_overloaded_sibling() -> None:
+    run = LiveRun(Scenario("calm", 0, SHORT, ()), "noop", TOPO, _detector())
+    for _ in range(10):
+        frame = run.step()
+    assert set(frame.servers) == set(TOPO.servers)
+    assert {s.status for s in frame.servers.values()} == {"ok"}
+    assert frame.servers["ott-1"].site == "ott"
+    run.apply(Inject(kind="crash", target="ott-1"))
+    for _ in range(5):
+        frame = run.step()
+    assert frame.servers["ott-1"].status == "down"
+    assert frame.servers["ott-1"].served_qps == 0
+    assert frame.servers["ott-2"].status == "busy"  # it takes ott-1's queries
+    others = {s.status for k, s in frame.servers.items() if s.site != "ott"}
+    assert others == {"ok"}
+
+
+def test_a_missing_reading_keeps_a_servers_last_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = LiveRun(Scenario("calm", 0, SHORT, ()), "noop", TOPO, _detector())
+    for _ in range(5):
+        before = run.step()
+    monkeypatch.setattr(app_module, "server_status", lambda server, site: None)
+    frame = run.step()
+    assert {k: s.status for k, s in frame.servers.items()} == {
+        k: s.status for k, s in before.servers.items()
+    }
