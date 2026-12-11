@@ -86,6 +86,11 @@ interface Ring {
   colour: string;
   /** A site's own slow, faint pulse in its status colour, so every site is easy to spot. */
   beacon?: boolean;
+  /**
+   * A splash where rerouted traffic lands on a site, or bounces off a withdrawn one: between
+   * a beacon and an alarm in size, so the failover reads at a glance.
+   */
+  splash?: boolean;
 }
 
 const ATTACK = "#fb7185"; // rose-400, the alert colour
@@ -96,6 +101,7 @@ const HEALTHY_AIR = "#34d399"; // emerald, the healthy colour: every site fine, 
 const ATTACK_AIR = "#f43f5e";
 const HELD = "#38bdf8"; // sky-400, the hold colour in the panels
 const AGENT = "#f4f4f5"; // zinc-100: the agent is probing or acting on this server
+const BOUNCE = "#d4d4d8"; // zinc-300: queries bouncing off a withdrawn site
 
 /** Colour of a server's column for its mark; unmarked servers take their own status colour. */
 const MARK_COLOUR: Record<Exclude<ServerMark, null>, string> = {
@@ -120,8 +126,10 @@ const groundLevel = () => 0.002;
 const facesUp = () => true;
 const ARC_STYLE = {
   traffic: { colour: ["rgba(56,189,248,0.08)", "rgba(56,189,248,0.6)"], dash: 0.08, gap: 0.1, time: 4000, stroke: 0.22 },
-  blocked: { colour: ["rgba(161,161,170,0.1)", "rgba(161,161,170,0.7)"], dash: 0.05, gap: 0.05, time: 3000, stroke: 0.2 },
-  reroute: { colour: ["rgba(161,161,170,0.6)", "rgba(56,189,248,1)"], dash: 0.22, gap: 0.08, time: 1000, stroke: 0.75 },
+  // Queries still heading for a withdrawn site: they arrive there and bounce on.
+  blocked: { colour: ["rgba(212,212,216,0.15)", "rgba(244,244,245,0.85)"], dash: 0.06, gap: 0.04, time: 1600, stroke: 0.3 },
+  // The bounce itself: from the withdrawn site on to the site that takes its users.
+  reroute: { colour: ["rgba(244,244,245,0.75)", "rgba(56,189,248,1)"], dash: 0.18, gap: 0.06, time: 800, stroke: 0.9 },
   // Queries still routed to a site whose servers are all down: they arrive and fail.
   dead: { colour: ["rgba(251,113,133,0.12)", "rgba(251,113,133,1)"], dash: 0.1, gap: 0.05, time: 650, stroke: 0.6 },
   surge: { colour: ["rgba(251,191,36,0.05)", "rgba(251,191,36,0.9)"], dash: 0.25, gap: 0.1, time: 1600, stroke: 0.35 },
@@ -136,18 +144,18 @@ const arcStroke = (a: object) => ARC_STYLE[(a as Arc).kind].stroke;
 // bounce instead of the flat arc their short distance would get. null: scale by distance.
 const arcLift = (a: object) => {
   const kind = (a as Arc).kind;
-  return kind === "reroute" ? 0.22 : kind === "blocked" ? 0.12 : null;
+  return kind === "reroute" ? 0.3 : kind === "blocked" ? 0.12 : null;
 };
 const ringColour = (r: object) => {
-  const { colour, beacon } = r as Ring;
-  const peak = beacon ? 0.55 : 1;
+  const { colour, beacon, splash } = r as Ring;
+  const peak = beacon ? 0.55 : splash ? 0.8 : 1;
   return (t: number) =>
     `${colour}${Math.round((1 - t) * peak * 255).toString(16).padStart(2, "0")}`;
 };
-// Alarm rings spread wide and fast; beacons stay close and slow.
-const ringRadius = (r: object) => ((r as Ring).beacon ? 2.6 : 6);
-const ringSpeed = (r: object) => ((r as Ring).beacon ? 1.2 : 3);
-const ringPeriod = (r: object) => ((r as Ring).beacon ? 2200 : 700);
+// Alarm rings spread wide and fast; beacons stay close and slow; splashes sit between.
+const ringRadius = (r: object) => ((r as Ring).beacon ? 2.6 : (r as Ring).splash ? 4.5 : 6);
+const ringSpeed = (r: object) => ((r as Ring).beacon ? 1.2 : (r as Ring).splash ? 2.4 : 3);
+const ringPeriod = (r: object) => ((r as Ring).beacon ? 2200 : (r as Ring).splash ? 1000 : 700);
 
 // Botnet-like spread of sources around a flooding region, in degrees: fixed, so arcs don't jump.
 const SWARM = [
@@ -331,10 +339,17 @@ function layers(
   const rings: Ring[] = [];
   const notes = new Map<string, { note: string; colour: string; place?: Tag["place"] }>();
   // Failover: the site traffic bounces off, and the sites that take it instead.
+  // Each gets a splash ring: grey where queries bounce off, blue where they land.
+  const splashed = new Set<string>();
   for (const hop of routes) {
     if (hop.kind === "blocked") notes.set(hop.to.id, { note: "WITHDRAWN", colour: REROUTE });
     if (hop.kind === "reroute" && !notes.has(hop.to.id)) {
       notes.set(hop.to.id, { note: "REROUTED HERE", colour: REROUTE, place: "right" });
+    }
+    if ((hop.kind === "blocked" || hop.kind === "reroute") && !splashed.has(hop.to.id)) {
+      splashed.add(hop.to.id);
+      const colour = hop.kind === "blocked" ? BOUNCE : REROUTE;
+      rings.push({ lat: hop.to.lat, lon: hop.to.lon, colour, splash: true });
     }
   }
   const regionTags: Tag[] = [];
