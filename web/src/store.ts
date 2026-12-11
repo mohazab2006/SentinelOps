@@ -147,6 +147,12 @@ export const useConsole = create<ConsoleState>()((set, get) => {
     return true;
   };
 
+  /** Leave replay: the cursor goes back to live and the panels show the newest frame. */
+  const liveView = () => {
+    const { frames } = get();
+    return { cursor: null, ...shownAt(frames, frames.length - 1) };
+  };
+
   /** Open the live socket and fold what it sends into the state. */
   const connect = (url: string, rejoining: boolean) => {
     const ws = new WebSocket(url);
@@ -279,16 +285,18 @@ export const useConsole = create<ConsoleState>()((set, get) => {
       }
     },
 
+    // Holds and faults change the live run, so these jump back to live: a replayed frame would
+    // keep showing the old holds and chaos.
     hold: (target, reason) => {
-      if (send({ type: "hold", target, reason })) set({ notice: null });
+      if (send({ type: "hold", target, reason })) set({ notice: null, ...liveView() });
     },
 
     release: (target) => {
-      send({ type: "release", target });
+      if (send({ type: "release", target })) set({ notice: null, ...liveView() });
     },
 
     inject: (kind, target) => {
-      if (send({ type: "inject", kind, target })) set({ notice: null, cursor: null });
+      if (send({ type: "inject", kind, target })) set({ notice: null, ...liveView() });
     },
 
     setPaused: (paused) => {
