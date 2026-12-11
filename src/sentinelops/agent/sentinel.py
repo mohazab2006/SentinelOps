@@ -544,6 +544,7 @@ class SentinelAgent:
             return
         assert self._topology is not None
         belief = self._belief(record)
+        record.working = belief
         choice = self._next_probe(belief, len(record.probes))
         if choice.probe is None and not record.probes and belief.best()[0].kind == HEALTHY:
             # "No fault found" must rest on a test: probe for the likeliest faults first.
@@ -705,6 +706,7 @@ class SentinelAgent:
             record.belief = belief
         elif new.kind in _DIRECT_FIXES:
             record.probes.clear()
+            record.working = None
             reason = f"readings point to {new} while rate-limited; probing"
             record.move(tick, IncidentPhase.DIAGNOSING, reason)
 
@@ -897,6 +899,7 @@ class SentinelAgent:
             self._escalate(record, tick, f"{reason}; {record.attempts} fixes failed")
             return
         record.probes.clear()  # the site has changed: diagnose afresh
+        record.working = None
         record.move(tick, IncidentPhase.DIAGNOSING, reason)
 
     def _escalate(self, record: IncidentRecord, tick: int, reason: str) -> None:

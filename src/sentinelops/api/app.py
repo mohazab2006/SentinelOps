@@ -43,7 +43,7 @@ from starlette.types import Scope
 
 from sentinelops import __version__
 from sentinelops.agent.base import Agent, PolicyAware
-from sentinelops.agent.incident import IncidentRecord
+from sentinelops.agent.incident import IncidentPhase, IncidentRecord
 from sentinelops.agent.sentinel import (
     ALERT_PERSISTENCE,
     ALERT_THRESHOLD,
@@ -194,11 +194,16 @@ def incident_view(record: IncidentRecord) -> IncidentView:
     """Describe one incident for the console."""
     hypotheses: list[Hypothesis] = []
     suspect: str | None = None
-    if record.belief is not None:
-        ranked = sorted(record.belief.kinds().items(), key=lambda item: (-item[1], item[0]))
+    # While it is still testing, show the belief it is testing from: the console can watch
+    # it weigh the causes. Only a finished diagnosis names a suspect.
+    testing = record.phase == IncidentPhase.DIAGNOSING and record.working is not None
+    shown = record.working if testing else record.belief
+    if shown is not None:
+        ranked = sorted(shown.kinds().items(), key=lambda item: (-item[1], item[0]))
         hypotheses = [
             Hypothesis(kind=kind, probability=p) for kind, p in ranked if p >= MIN_SHOWN_PROBABILITY
         ]
+    if record.belief is not None and not testing:
         best, _ = record.belief.best()
         suspect = best.server
     handoff = None

@@ -85,6 +85,8 @@ class IncidentRecord:
         updates: Every status update of the incident's actions, oldest first
             (the evidence for the engineer handoff).
         belief: The latest diagnosis, or ``None`` before the first.
+        working: The belief while tests are still running, for display only (the
+            console shows it during DIAGNOSING; decisions use ``belief``).
         action: The action being authorised, run or verified, if any.
         attempts: Fixes tried so far (each failed one counts).
         tried: Actions that failed, were blocked or were rejected; not chosen again.
@@ -112,6 +114,7 @@ class IncidentRecord:
     probe_log: list[ProbeResult] = field(default_factory=list)
     updates: list[ActionUpdate] = field(default_factory=list)
     belief: Belief | None = None
+    working: Belief | None = None
     action: Action | None = None
     attempts: int = 0
     tried: set[Action] = field(default_factory=set)

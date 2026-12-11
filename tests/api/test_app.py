@@ -9,6 +9,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -30,6 +31,7 @@ from sentinelops.api.app import (
 from sentinelops.api.schemas import Decision, Hold, Inject, Notice, Playback, Release
 from sentinelops.detect import IsolationDetector, healthy_windows
 from sentinelops.detect.features import WARMUP_TICKS
+from sentinelops.diagnose.inference import Belief, hypotheses
 from sentinelops.policy import Preset
 from sentinelops.scenarios import FAMILIES, Scenario
 from sentinelops.sim.faults import Fault, FaultKind
@@ -337,8 +339,37 @@ def test_frames_carry_the_agents_incidents() -> None:
     assert incident.history[-1].reason == "recovery checklist passed"
     assert incident.hypotheses[0].kind == "crash"
     assert incident.suspect == "lon-1"  # the diagnosis names the crashed server, not just London
+    # While it tests, the console sees it weigh the causes, and names no server yet.
+    testing = [
+        i for f in frames for i in f.incidents if i.site == "lon" and i.phase == "diagnosing"
+    ]
+    assert testing and all(len(i.hypotheses) >= 2 and i.suspect is None for i in testing)
     assert incident.handoff is None  # fixed on its own: nothing to hand over
     assert json.loads(frames[-1].model_dump_json())["incidents"][0]["site"] == "lon"
+
+
+def _belief(site: str, probs: dict[str, float]) -> Belief:
+    """A belief over ``site``'s hypotheses with ``probs`` by ``str(hypothesis)``."""
+    hyps = hypotheses(site, TOPO)
+    return Belief(SiteId(site), hyps, np.array([probs.get(str(h), 0.0) for h in hyps]))
+
+
+def test_a_diagnosing_incident_shows_the_belief_it_is_testing_from() -> None:
+    record = IncidentRecord(0, SiteId("lon"), opened=100, deadline=700)
+    record.move(100, IncidentPhase.DIAGNOSING, "diagnosing")
+    record.working = _belief("lon", {"crash on lon-1": 0.6, "hardware on lon-1": 0.4})
+    view = incident_view(record)
+    assert [(h.kind, round(h.probability, 2)) for h in view.hypotheses] == [
+        ("crash", 0.6),
+        ("hardware", 0.4),
+    ]
+    assert view.suspect is None  # only a finished diagnosis names a server
+    # Done testing: the finished diagnosis is shown, with its suspect.
+    record.belief = _belief("lon", {"crash on lon-1": 1.0})
+    record.move(103, IncidentPhase.PLANNING, "crash on lon-1 (100%)")
+    view = incident_view(record)
+    assert [h.kind for h in view.hypotheses] == ["crash"]
+    assert view.suspect == "lon-1"
 
 
 def test_an_escalated_incident_carries_its_handoff_report() -> None:

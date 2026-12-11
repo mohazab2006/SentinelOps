@@ -141,7 +141,11 @@ function IncidentSummary({ incident }: { incident: IncidentView }) {
           </button>
         ) : (
           <span className="text-zinc-500">
-            {incident.hypotheses.length ? "none (a site-wide cause, or healthy)" : "not diagnosed yet"}
+            {incident.phase === "diagnosing"
+              ? "still testing"
+              : incident.hypotheses.length
+                ? "none (a site-wide cause, or healthy)"
+                : "not diagnosed yet"}
           </span>
         )}
       </p>

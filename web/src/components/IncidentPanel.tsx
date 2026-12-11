@@ -94,9 +94,14 @@ function Incident({ incident, siteName }: { incident: IncidentView; siteName: st
             <span className="ml-1.5 font-mono text-xs text-zinc-500">{incident.site}</span>
           </p>
           <p className="mt-0.5 text-xs text-zinc-400">
-            {top
-              ? `likely ${label(top.kind)}${incident.suspect ? ` on ${incident.suspect}` : ""} (${percent(top.probability)})`
-              : "not diagnosed yet"}
+            {top && incident.phase === "diagnosing"
+              ? `testing: ${incident.hypotheses
+                  .slice(0, 2)
+                  .map((h) => `${label(h.kind)} ${percent(h.probability)}`)
+                  .join(" vs ")}`
+              : top
+                ? `likely ${label(top.kind)}${incident.suspect ? ` on ${incident.suspect}` : ""} (${percent(top.probability)})`
+                : "not diagnosed yet"}
             {incident.action && <span className="text-zinc-300"> · {incident.action}</span>}
           </p>
         </div>
