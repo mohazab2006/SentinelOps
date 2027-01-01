@@ -142,6 +142,20 @@ def test_leaves_it_to_a_person_after_a_no(guard: FakeGuard, left: bool) -> None:
     assert ("working again" in guard.notes) is left
 
 
+def test_proposes_again_once_the_guard_is_resumed() -> None:
+    guard, refusals = FakeGuard(), [RemoteError(423, "stopped")] * 3
+    propose = guard.propose
+
+    def stopped_at_first(*args: object) -> int:
+        if refusals:
+            raise refusals.pop()
+        return propose(*args)
+
+    guard.propose = stopped_at_first
+    _handle(FakeServer(), guard)
+    assert [fix for fix, *_ in guard.proposed] == [Fix.RESTORE_CONFIG]
+
+
 def test_takes_back_a_proposal_when_the_server_recovers() -> None:
     guard = FakeGuard("waiting")
     _handle(FakeServer(), guard)

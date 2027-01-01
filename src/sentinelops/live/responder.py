@@ -173,7 +173,16 @@ class Responder:
             self._leave_to_person("nothing that was tried works on a copy, so a person must look")
             return
         try:
-            number = self._guard.propose(name, fix, str(before["fingerprint"]), evidence, edit)
+            number = None
+            while number is None:
+                try:
+                    number = self._guard.propose(
+                        name, fix, str(before["fingerprint"]), evidence, edit
+                    )
+                except RemoteError as error:
+                    if error.status != 423:
+                        raise
+                    self._sleep(5)  # the guard is stopped: ask again until someone resumes it
         except RemoteError as error:
             if error.status == 409:
                 return  # healthy again, or a fix is already under way
