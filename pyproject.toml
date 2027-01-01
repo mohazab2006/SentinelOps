@@ -30,6 +30,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "httpx>=0.28",
+    "pytest-xdist>=3.7",
 ]
 
 [build-system]
