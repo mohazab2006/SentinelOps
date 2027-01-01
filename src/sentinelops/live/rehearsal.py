@@ -144,6 +144,8 @@ class Stage:
         service: The broken server.
         snapshot: Its snapshot.
         spare: The server to rehearse on; whatever it held is replaced.
+        symptom: A server that needs ``service`` and fails, if that is the reason to
+            suspect ``service``. Its copy is already running and has to recover too.
         clock: Returns the time in seconds.
         sleep: Waits for some seconds.
     """
@@ -154,6 +156,7 @@ class Stage:
         snapshot: bytes,
         spare: Spare,
         *,
+        symptom: Service | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -161,6 +164,7 @@ class Stage:
         self._service = service
         self._snapshot = snapshot
         self._spare = spare
+        self._symptom = symptom
         self._clock = clock
         self._sleep = sleep
 
@@ -189,6 +193,8 @@ class Stage:
         streak, healthy_at = 0, 0.0
         while True:
             found = self._service.problem(self._service.twin)
+            if found is None and self._symptom is not None:
+                found = self._symptom.problem(self._symptom.twin)
             now = self._clock() - start
             if found is None:
                 healthy_at = healthy_at if streak else now

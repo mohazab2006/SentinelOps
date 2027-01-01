@@ -14,6 +14,8 @@ The rules:
   has to come within :data:`EXPIRES` seconds;
 * a server that is healthy, or that has changed since the fix was rehearsed, is
   left alone;
+* a server is only touched if it is the trouble: not while one that it needs is
+  broken, and if it looks healthy itself, only to cure a server that needs it;
 * a fix that wasn't rehearsed can only be a restart, which changes no files;
 * a config edit suggested by the AI model must pass the rules in
   :mod:`~sentinelops.live.edits`, whoever says it is fine;
@@ -93,7 +95,8 @@ _TABLES = """
 CREATE TABLE IF NOT EXISTS proposals (
     id INTEGER PRIMARY KEY, made REAL NOT NULL, service TEXT NOT NULL, fix TEXT NOT NULL,
     fingerprint TEXT NOT NULL, evidence TEXT NOT NULL, status TEXT NOT NULL,
-    started REAL, detail TEXT NOT NULL DEFAULT '', edit TEXT NOT NULL DEFAULT 'null'
+    started REAL, detail TEXT NOT NULL DEFAULT '', edit TEXT NOT NULL DEFAULT 'null',
+    symptom TEXT
 );
 CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, service TEXT, proposal INTEGER, text TEXT NOT NULL
@@ -141,6 +144,8 @@ class Guard:
         columns = {row["name"] for row in self._db.execute("PRAGMA table_info(proposals)")}
         if "edit" not in columns:  # a record made before edits existed
             self._db.execute("ALTER TABLE proposals ADD COLUMN edit TEXT NOT NULL DEFAULT 'null'")
+        if "symptom" not in columns:
+            self._db.execute("ALTER TABLE proposals ADD COLUMN symptom TEXT")
         for row in self._rows(Status.RUNNING):
             note = "the guard stopped during this fix, so check the server; it won't be repeated"
             self._finish(row["id"], Status.INTERRUPTED, note)
@@ -236,8 +241,17 @@ class Guard:
         fingerprint: str,
         evidence: dict[str, object],
         edit: object = None,
+        symptom: str | None = None,
     ) -> int:
         """File a proposal and return its number. It waits for a person.
+
+        Args:
+            service: The server to fix.
+            fix: What to do.
+            fingerprint: The state of the server the fix was rehearsed for.
+            evidence: What was seen, for the person who decides.
+            edit: The config change, for ``edit_config`` only.
+            symptom: The failing server this should cure, if ``service`` itself looks healthy.
 
         Raises:
             RemoteError: If a rule forbids it.
@@ -257,8 +271,13 @@ class Guard:
                 Edit.parse(edit).check(self._services[service].kind)
             except ValueError as error:
                 raise RemoteError(403, f"this edit is not allowed: {error}") from error
-        if self._services[service].problem() is None:
-            raise RemoteError(409, f"{service} is healthy")
+        if symptom is not None:
+            if symptom not in self._services or service not in self._services[symptom].needs:
+                raise RemoteError(403, f"{symptom!r} doesn't need {service}")
+            if evidence.get("rehearsed") is not True:
+                raise RemoteError(403, f"{service} looks healthy, so blaming it needs a rehearsal")
+        if (reason := self._reason_not_to(service, symptom)) is not None:
+            raise RemoteError(409, reason)
         with self._lock:
             self._expire()
             if self.stopped:
@@ -269,8 +288,8 @@ class Guard:
             for row in self._rows(Status.WAITING, service=service):
                 self._finish(row["id"], Status.CANCELLED, "replaced by a newer proposal")
             number = self._db.execute(
-                "INSERT INTO proposals (made, service, fix, fingerprint, evidence, edit, status)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO proposals (made, service, fix, fingerprint, evidence, edit, status,"
+                " symptom) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     self._clock(),
                     service,
@@ -279,11 +298,26 @@ class Guard:
                     json.dumps(evidence),
                     json.dumps(edit),
                     Status.WAITING,
+                    symptom,
                 ),
             ).lastrowid
             assert number is not None
             self.note(f"{fix}: waiting for approval", service, number)
             return number
+
+    def _reason_not_to(self, name: str, symptom: str | None) -> str | None:
+        """Why a server should be left alone now, by the guard's own checks."""
+        service = self._services[name]
+        for need in service.needs:
+            if self._services[need].problem() is not None:
+                return f"{need}, which {name} needs, is broken and comes first"
+        if service.problem() is not None:
+            return None
+        if symptom is None:
+            return f"{name} is healthy"
+        if self._services[symptom].problem() is None:
+            return f"{name} and {symptom} are healthy"
+        return None
 
     def _check_limit(self, service: str) -> None:
         recent = [
@@ -367,8 +401,12 @@ class Guard:
         if service is None:
             self._finish(number, Status.CANCELLED, "this server is no longer looked after")
             return True
-        if service.problem() is None:
-            self._finish(number, Status.CANCELLED, "the server is healthy again")
+        symptom = approved[0]["symptom"]
+        if symptom is not None and symptom not in self._services:
+            self._finish(number, Status.CANCELLED, f"{symptom} is no longer looked after")
+            return True
+        if (reason := self._reason_not_to(name, symptom)) is not None:
+            self._finish(number, Status.CANCELLED, reason)
             return True
         with self._lock:
             # Checked at the last moment: stopping has to win over an earlier approval.
@@ -388,7 +426,7 @@ class Guard:
             else:
                 self._finish(number, Status.FAILED, f"the fix may be half done: {error}")
             return True
-        found = self._verify(service)
+        found = self._verify(service, None if symptom is None else self._services[symptom])
         if found is None:
             self._finish(number, Status.FIXED, f"healthy for {self._steady} seconds")
         elif fix is Fix.RESTART:
@@ -402,14 +440,20 @@ class Guard:
                 self._finish(number, Status.UNDONE, f"{found}; the old files are back")
         return True
 
-    def _verify(self, service: Service) -> str | None:
-        """Watch a server after a fix. Returns ``None`` once it stayed healthy long enough."""
+    def _verify(self, service: Service, symptom: Service | None) -> str | None:
+        """Watch a server, and the one it should cure, after a fix.
+
+        Returns:
+            What is wrong, or ``None`` once all was well for long enough.
+        """
         healthy_since: float | None = None
         start, bad = self._clock(), 0
         # Without an end, a server that keeps failing now and then would hold up every other fix.
         latest = start + START_SECONDS + 3 * self._steady
         while True:
             found = service.problem()
+            if found is None and symptom is not None and (found := symptom.problem()) is not None:
+                found = f"{symptom.name}: {found}"
             now = self._clock()
             if found is None:
                 bad = 0
@@ -460,6 +504,7 @@ class _Api(Handler):
                 str(wanted["fingerprint"]),
                 dict(wanted["evidence"]),
                 wanted.get("edit"),
+                None if wanted.get("symptom") is None else str(wanted["symptom"]),
             )
             return json.dumps({"id": number}).encode()
         self.require(self.operator_key)

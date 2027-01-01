@@ -67,7 +67,12 @@ def _db(host: str, port: int, check: Check) -> str | None:
     return None if done.stdout.strip() == check.expect else "wrong result for a query"
 
 
-CHECKS: dict[str, Callable[[str, int, Check], str | None]] = {"dns": _dns, "web": _web, "db": _db}
+CHECKS: dict[str, Callable[[str, int, Check], str | None]] = {
+    "dns": _dns,
+    "web": _web,
+    "app": _web,
+    "db": _db,
+}
 """How to ask each kind of server; the keys match :data:`~sentinelops.live.kinds.KINDS`."""
 
 

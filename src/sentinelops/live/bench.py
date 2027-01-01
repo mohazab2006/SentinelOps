@@ -91,7 +91,8 @@ def main() -> None:
     look, change = read_key("read"), read_key("twin")
     by_kind: dict[str, Service] = {}
     for service in load_services().values():
-        by_kind.setdefault(service.kind, service)
+        if any(case["kind"] == service.kind for case in cases):
+            by_kind.setdefault(service.kind, service)
     advisor = Advisor(args.model)
 
     def run_kind(service: Service) -> list[dict[str, object]]:

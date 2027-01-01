@@ -21,16 +21,28 @@ def describe(proposal: dict[str, Any]) -> str:
         f"#{proposal['id']} {proposal['service']}: {proposal['fix']} [{proposal['status']}]",
         f"   problem: {evidence.get('problem', 'unknown')}",
     ]
+    if proposal.get("symptom"):
+        lines.append(
+            f"   {proposal['service']} looks healthy itself, but it is why "
+            f"{proposal['symptom']} fails"
+        )
     if evidence.get("rehearsed"):
         for trial in evidence["trials"]:
+            tried = trial.get("server", proposal["service"])
+            where = "" if tried == proposal["service"] else f" of {tried}"
             outcome = (
                 f"worked in {trial['seconds']}s"
                 if trial["worked"]
                 else f"didn't help ({trial['problem']})"
             )
-            lines.append(f"   on a copy, {trial['fix']} {outcome}")
+            lines.append(f"   on a copy{where}, {trial['fix']} {outcome}")
     else:
         lines.append(f"   NOT REHEARSED: {evidence.get('why', 'no reason given')}")
+    if recovers := evidence.get("recovers"):
+        others = f", with {' and '.join(also)} fixed too" if (also := evidence.get("with")) else ""
+        lines.append(f"   this also brings back {' and '.join(recovers)}{others}")
+    if own := evidence.get("own_problem"):
+        lines.append(f"   {' and '.join(own)} will still be broken and come next")
     if (edit := proposal.get("edit")) is not None:
         lines.append(f"   suggested by AI: change line {edit['line']} of {edit['file']}")
         lines.append(f"   - {edit['old']}")
