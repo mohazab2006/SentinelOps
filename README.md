@@ -305,10 +305,12 @@ minute and a half, most of it fitting the SentinelOps models.
 
 ## Real DNS lab (in progress)
 
-Everything above runs in the simulator. [`live/`](live/README.md) is the start
-of the next step: real DNS servers in containers on one machine, which are
-broken on purpose. The agent is not connected to them yet. The version
-submitted for COMP 3106 is tagged `course-final`.
+Everything above runs in the simulator. [`live/`](live/README.md) is the next
+step: real DNS, web and database servers in containers on one machine, which
+are broken on purpose. Each fix is rehearsed on a copy of the broken server,
+then waits for a person's approval. The agents above aren't connected to it yet,
+apart from the rules, which only watch. The version submitted for COMP 3106 is
+tagged `course-final`.
 
 ## Development
 
@@ -339,8 +341,8 @@ src/sentinelops/
   baselines/  threshold-rule baseline and ablations
   eval/       experiment harness and statistics
   api/        API for the operations console
-  live/       programs that run inside the real DNS lab
-live/         the lab: three DNS servers, a load balancer and test traffic
+  live/       programs that run inside the real-server lab
+live/         the lab: real servers to break, and what it takes to repair them
 web/          operations console (React, TypeScript, globe)
 tests/        unit and integration tests
 docs/         architecture notes and screenshots

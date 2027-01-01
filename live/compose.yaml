@@ -1,7 +1,6 @@
-# SentinelOps lab: three real DNS servers, a load balancer, test
-# traffic, metrics, and the rules in watch-only mode.
-# The network is internal and no port is published, so nothing here can reach,
-# or be reached from, anything outside it.
+# SentinelOps lab: real servers that are broken on purpose, and the programs that
+# repair them. Both networks are internal and no port is published, so nothing
+# here can reach, or be reached from, anything outside. Run live/setup.py first.
 name: sentinelops-lab
 
 x-locked-down: &locked-down
@@ -11,25 +10,39 @@ x-locked-down: &locked-down
   restart: "no"
   pids_limit: 64
 
-x-dns: &dns
+x-server: &server
   <<: *locked-down
   image: sentinelops-lab
   build:
     context: ..
     dockerfile: live/Dockerfile
     target: lab
-  command:
-    - python
-    - -m
-    - live.keeper
-    - /run/lab/dns.pid
-    - coredns
-    - -conf
-    - /etc/coredns/Corefile
-  tmpfs: ["/run/lab:uid=10001,mode=0700,size=1m"]
+  init: true
+  secrets: [read, act]
+  # Everything a server writes is in memory: recreating it gives a fresh one.
+  tmpfs: &server-tmpfs
+    - /run/lab:uid=10001,mode=0700,size=1m
+    - /srv:uid=10001,mode=0700,size=16m
+    - /tmp:mode=1777,size=16m
+
+x-dns: &dns
+  <<: *server
+  command: [python, -m, sentinelops.live.helper, dns]
+  environment: { LAB_KIND: dns }
   mem_limit: 160m
 
+x-db: &db
+  <<: *server
+  command: [python, -m, sentinelops.live.helper, db]
+  environment: { LAB_KIND: db }
+  tmpfs:
+    - /run/lab:uid=10001,mode=0700,size=1m
+    - /srv:uid=10001,mode=0700,size=192m
+    - /tmp:mode=1777,size=16m
+  mem_limit: 320m
+
 services:
+  # ---------------------------------------------------------------- real servers
   dns-1:
     <<: *dns
     networks: { lab: { ipv4_address: 10.89.53.11 } }
@@ -39,7 +52,69 @@ services:
   dns-3:
     <<: *dns
     networks: { lab: { ipv4_address: 10.89.53.13 } }
+  web-1:
+    <<: *server
+    command: [python, -m, sentinelops.live.helper, web]
+    environment: { LAB_KIND: web }
+    mem_limit: 96m
+    networks: { lab: { ipv4_address: 10.89.53.41 } }
+  db-1:
+    <<: *db
+    networks: { lab: { ipv4_address: 10.89.53.42 } }
 
+  # ---------------------------------------------------------------- spare servers
+  # Fixes are rehearsed here. They are on another network and have another key.
+  dns-twin:
+    <<: *dns
+    command: [python, -m, sentinelops.live.helper, dns, --spare]
+    secrets: [read, twin]
+    networks: { rehearsal: { ipv4_address: 10.89.54.11 } }
+  web-twin:
+    <<: *server
+    command: [python, -m, sentinelops.live.helper, web, --spare]
+    environment: { LAB_KIND: web }
+    secrets: [read, twin]
+    mem_limit: 96m
+    networks: { rehearsal: { ipv4_address: 10.89.54.41 } }
+  db-twin:
+    <<: *db
+    command: [python, -m, sentinelops.live.helper, db, --spare]
+    secrets: [read, twin]
+    networks: { rehearsal: { ipv4_address: 10.89.54.42 } }
+
+  # ---------------------------------------------------------------- repairs
+  guard:
+    <<: *locked-down
+    image: sentinelops-lab
+    command:
+      - python
+      - -m
+      - sentinelops.live.guard
+      - --steady-seconds
+      - ${LAB_STEADY:-60}
+      - --max-fixes
+      - ${LAB_MAX_FIXES:-3}
+    init: true
+    secrets: [act, propose, operator]
+    volumes: ["guard:/data"]
+    tmpfs: ["/tmp:mode=1777,size=8m"]
+    depends_on: [dns-1, dns-2, dns-3, web-1, db-1]
+    mem_limit: 96m
+    networks: { lab: { ipv4_address: 10.89.53.50 } }
+  responder:
+    <<: *locked-down
+    image: sentinelops-lab
+    command: [python, -m, sentinelops.live.responder, "http://10.89.53.50:9100"]
+    init: true
+    secrets: [read, twin, propose]
+    tmpfs: ["/tmp:mode=1777,size=8m"]
+    depends_on: [guard, dns-twin, web-twin, db-twin]
+    mem_limit: 128m
+    networks:
+      lab: { ipv4_address: 10.89.53.51 }
+      rehearsal: { ipv4_address: 10.89.54.51 }
+
+  # ---------------------------------------------------------------- traffic and metrics
   balancer:
     <<: *locked-down
     image: powerdns/dnsdist-21:2.1.4
@@ -47,16 +122,14 @@ services:
     depends_on: [dns-1, dns-2, dns-3]
     mem_limit: 128m
     networks: { lab: { ipv4_address: 10.89.53.10 } }
-
   traffic:
     <<: *locked-down
     image: sentinelops-lab
-    command: [python, -m, live.traffic, 10.89.53.10, --port, "5300"]
+    command: [python, -m, sentinelops.live.traffic, 10.89.53.10, --port, "5300"]
     init: true
     depends_on: [balancer, dns-1]
     mem_limit: 96m
     networks: { lab: { ipv4_address: 10.89.53.20 } }
-
   prometheus:
     <<: *locked-down
     image: prom/prometheus:v3.17.0
@@ -70,7 +143,6 @@ services:
     tmpfs: ["/prometheus:uid=65534,mode=0700,size=64m"]
     mem_limit: 256m
     networks: { lab: { ipv4_address: 10.89.53.30 } }
-
   watcher:
     <<: *locked-down
     image: sentinelops-lab-watcher
@@ -91,8 +163,22 @@ services:
     mem_limit: 128m
     networks: { lab: { ipv4_address: 10.89.53.31 } }
 
+volumes:
+  guard:
+
+secrets:
+  read: { file: ./secrets/read }
+  act: { file: ./secrets/act }
+  twin: { file: ./secrets/twin }
+  propose: { file: ./secrets/propose }
+  operator: { file: ./secrets/operator }
+
 networks:
   lab:
     internal: true
     ipam:
       config: [{ subnet: 10.89.53.0/24 }]
+  rehearsal:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.89.54.0/24 }]

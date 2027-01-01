@@ -1,0 +1,27 @@
+# The servers SentinelOps looks after. The guard refuses to touch anything else.
+# "twin" is the spare server on which fixes for that kind are rehearsed.
+
+[kinds.dns]
+port = 5300
+twin = "10.89.54.11"
+checks = [
+  { ask = "host-7.lab.test", expect = "192.0.2.7" },
+  { ask = "host-50.lab.test", expect = "192.0.2.50" },
+]
+
+[kinds.web]
+port = 8080
+twin = "10.89.54.41"
+checks = [{ ask = "/", expect = "The lab's website works." }]
+
+[kinds.db]
+port = 5432
+twin = "10.89.54.42"
+checks = [{ ask = "SELECT count(*), sum(amount) FROM orders", expect = "100|5050" }]
+
+[services]
+dns-1 = { kind = "dns", host = "10.89.53.11" }
+dns-2 = { kind = "dns", host = "10.89.53.12" }
+dns-3 = { kind = "dns", host = "10.89.53.13" }
+web-1 = { kind = "web", host = "10.89.53.41" }
+db-1 = { kind = "db", host = "10.89.53.42" }
