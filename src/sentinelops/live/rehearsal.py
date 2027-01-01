@@ -226,11 +226,13 @@ class Advice:
         suggestion: The first suggestion that worked on a copy, if any did.
         seconds: How fast the copy was healthy with it.
         failures: The suggestions before it, and why each was no good.
+        answers: How many answers the model gave, including useless and repeated ones.
     """
 
     suggestion: Suggestion | None
     seconds: float
     failures: tuple[str, ...]
+    answers: int
 
 
 def consult(stage: Stage, broken: Broken, advisor: Advisor) -> Advice:
@@ -245,8 +247,9 @@ def consult(stage: Stage, broken: Broken, advisor: Advisor) -> Advice:
     failures: list[str] = []
     seen: set[Edit] = set()
     about: Counter[str] = Counter()
-    tried = 0
+    tried = answers = 0
     for number in range(MAX_ANSWERS):
+        answers = number + 1
         closed = [line for line, answers in about.items() if answers >= PER_LINE]
         try:
             suggestion = advisor.suggest(broken, failures, number, closed)
@@ -265,9 +268,9 @@ def consult(stage: Stage, broken: Broken, advisor: Advisor) -> Advice:
             continue
         trial = stage.attempt(Fix.EDIT_CONFIG, edit)
         if trial.worked:
-            return Advice(suggestion, trial.seconds, tuple(failures))
+            return Advice(suggestion, trial.seconds, tuple(failures), answers)
         failures.append(f"{what}: {trial.problem}")
         tried += 1
         if tried >= MAX_TRIALS:
             break
-    return Advice(None, 0.0, tuple(failures))
+    return Advice(None, 0.0, tuple(failures), answers)

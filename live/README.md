@@ -104,7 +104,7 @@ What keeps it in check:
 
 On 2026-12-31, the model got 15 config mistakes it had not been tuned on, each
 once. It **repaired 8 of 15**: 4 of 5 for DNS, 2 of 5 for the website and 2 of 5
-for the database. It was right at the first suggestion in 3 of the 8.
+for the database.
 
 It found a ninth change that worked on the copy but would have failed on the
 real server, because it only let in the machine that runs the rehearsal. The

@@ -73,7 +73,7 @@ def run_case(
     return {
         **result,
         "outcome": "repaired" if found else "not repaired",
-        "suggestions": len(advice.failures) + (found is not None),
+        "answers": advice.answers,
         "same_as_before": found is not None and found.edit.new.strip() in case["lines"],
         "edit": found.edit.new.strip() if found else None,
         "failures": list(advice.failures),
@@ -118,8 +118,8 @@ def main() -> None:
     with ThreadPoolExecutor() as pool:
         results = [r for part in pool.map(run_kind, by_kind.values()) for r in part]
     repaired = sum(r["outcome"] == "repaired" for r in results)
-    first = sum(r["outcome"] == "repaired" and r["suggestions"] == 1 for r in results)
-    print(f"{repaired} of {len(results)} repaired, {first} with the first suggestion")
+    first = sum(r["outcome"] == "repaired" and r["answers"] == 1 for r in results)
+    print(f"{repaired} of {len(results)} repaired, {first} with the first answer")
 
 
 if __name__ == "__main__":
