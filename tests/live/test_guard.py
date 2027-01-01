@@ -18,14 +18,17 @@ REHEARSED = {"rehearsed": True, "trials": []}
 class Setup:
     def __init__(self, database: Path, *cures: Fix) -> None:
         self.server = FakeServer(*cures)
+        self.app = FakeServer(Fix.RESTART, broken=False)  # fine itself, but it needs db-1
         self.clock = Clock()
         self.database = database
         self.guard = self.start()
 
     def start(self) -> Guard:
+        database = FakeService(self.server)
+        app = FakeService(self.app, name="app-1", needs=(database,))
         return Guard(
-            {"db-1": FakeService(self.server)},
-            lambda service: self.server,
+            {"db-1": database, "app-1": app},
+            lambda service: service.real,
             self.database,
             steady_seconds=10,
             clock=self.clock,
@@ -136,6 +139,96 @@ def test_opens_a_record_made_before_edits_existed(tmp_path: Path) -> None:
     lab = Setup(tmp_path / "guard.db")
     assert lab.guard.overview()["proposals"][0]["edit"] is None
     assert lab.propose(Fix.EDIT_CONFIG, edit=GOOD_EDIT) == 2
+
+
+def test_opens_a_record_made_before_symptoms_existed(tmp_path: Path) -> None:
+    old = sqlite3.connect(tmp_path / "guard.db")
+    old.executescript(
+        "CREATE TABLE proposals (id INTEGER PRIMARY KEY, made REAL NOT NULL, service TEXT NOT NULL,"
+        " fix TEXT NOT NULL, fingerprint TEXT NOT NULL, evidence TEXT NOT NULL,"
+        " status TEXT NOT NULL, started REAL, detail TEXT NOT NULL DEFAULT '',"
+        " edit TEXT NOT NULL DEFAULT 'null');"
+        "INSERT INTO proposals VALUES (1, 1, 'db-1', 'restart', 'x', '{}', 'fixed', 1, '', 'null');"
+    )
+    old.close()
+    lab = Setup(tmp_path / "guard.db", Fix.RESTORE_DATA)
+    lab.server.hidden = True
+    assert lab.guard.proposal(1)["symptom"] is None
+    assert lab.propose(Fix.RESTORE_DATA, symptom="app-1") == 2
+    lab.guard = lab.start()
+    assert lab.guard.proposal(2)["symptom"] == "app-1"
+
+
+def test_what_a_server_needs_comes_first(make: Callable[..., Setup]) -> None:
+    lab = make()
+    lab.app.broken = True
+    with pytest.raises(RemoteError, match="db-1, which app-1 needs, is broken") as refused:
+        lab.propose(service="app-1")
+    assert refused.value.status == 409
+
+    lab.server.broken = False
+    number = lab.propose(service="app-1")
+    lab.guard.approve(number)
+    lab.server.broken = True  # it broke while the person was deciding
+    assert lab.guard.work() is True
+    assert lab.status(number) == "cancelled"
+    assert lab.app.calls == []
+
+
+@pytest.mark.parametrize(
+    ("changes", "status", "message"),
+    [
+        ({"symptom": "router"}, 403, "doesn't need db-1"),
+        ({"symptom": "db-1"}, 403, "doesn't need db-1"),
+        ({"service": "app-1", "symptom": "db-1"}, 403, "doesn't need app-1"),
+        ({"symptom": "app-1", "evidence": {"rehearsed": False}}, 403, "needs a rehearsal"),
+    ],
+)
+def test_a_healthy_looking_server_is_only_blamed_for_good_reasons(
+    make: Callable[..., Setup], changes: dict[str, object], status: int, message: str
+) -> None:
+    lab = make(Fix.RESTART)
+    lab.server.hidden = True
+    with pytest.raises(RemoteError, match=message) as refused:
+        lab.propose(**changes)
+    assert refused.value.status == status
+
+
+def test_nothing_is_blamed_when_both_are_healthy(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTORE_DATA)
+    lab.server.hidden = True
+    with pytest.raises(RemoteError, match="db-1 is healthy"):
+        lab.propose(Fix.RESTORE_DATA)  # without saying whom it should cure
+    number = lab.propose(Fix.RESTORE_DATA, symptom="app-1")
+    lab.guard.approve(number)
+    lab.server.broken = False
+    with pytest.raises(RemoteError, match="db-1 and app-1 are healthy") as refused:
+        lab.propose(Fix.RESTORE_DATA, symptom="app-1")
+    assert refused.value.status == 409
+    lab.guard.work()
+    assert lab.status(number) == "cancelled"
+    assert lab.server.calls == []
+
+
+def test_a_blamed_server_is_fixed_when_the_symptom_is_cured(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTORE_DATA)
+    lab.server.hidden = True
+    number = lab.propose(Fix.RESTORE_DATA, symptom="app-1")
+    lab.guard.approve(number)
+    lab.guard.work()
+    assert lab.status(number) == "fixed"
+    assert (lab.server.calls, lab.app.calls) == (["restore_data"], [])
+
+
+def test_undoes_a_fix_that_did_not_cure_the_symptom(make: Callable[..., Setup]) -> None:
+    lab = make()
+    lab.server.hidden = True
+    number = lab.propose(Fix.RESTORE_DATA, symptom="app-1")
+    lab.guard.approve(number)
+    lab.guard.work()
+    assert lab.server.calls == ["restore_data", "undo"]
+    assert lab.status(number) == "undone"
+    assert "app-1: can't reach db-1" in str(lab.guard.proposal(number)["detail"])
 
 
 def test_leaves_a_healthy_server_alone(make: Callable[..., Setup]) -> None:
@@ -315,6 +408,15 @@ def test_each_key_only_does_its_own_job(api: tuple[str, Setup]) -> None:
     number = json.loads(call(f"{url}/propose", "p" * 32, proposal))["id"]
     call(f"{url}/approve", "o" * 32, json.dumps({"id": number}).encode())
     assert lab.status(number) == "approved"
+
+
+def test_a_symptom_can_be_named_over_http(api: tuple[str, Setup]) -> None:
+    url, lab = api
+    lab.server.hidden = True
+    wanted = {"service": "db-1", "fix": "restart", "fingerprint": "x", "evidence": REHEARSED}
+    body = json.dumps({**wanted, "symptom": "app-1"}).encode()
+    number = json.loads(call(f"{url}/propose", "p" * 32, body))["id"]
+    assert lab.guard.proposal(number)["symptom"] == "app-1"
 
 
 def test_bad_requests_get_an_answer(api: tuple[str, Setup]) -> None:

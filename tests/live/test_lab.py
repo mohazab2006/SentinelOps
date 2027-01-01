@@ -142,21 +142,39 @@ def test_the_rules_propose_a_restart_but_do_nothing(lab: None) -> None:
 
 def test_repairs_every_kind_of_server_once_approved(lab: None) -> None:
     _wait_for_seconds(3)
-    # Together these need each rehearsed fix, and a restart alone would repair only one.
-    jobs = {"dns-1": "bad_data", "web-1": "crash_on_bad_config", "db-1": "bad_config"}
-    drills = [
-        subprocess.Popen(
-            [sys.executable, str(LIVE / "drill.py"), "--servers", server, "--faults", fault],
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        for server, fault in jobs.items()
-    ]
-    results = [json.loads(drill.communicate(timeout=200)[0].splitlines()[0]) for drill in drills]
+    # Together these need each rehearsed fix, and a restart alone would repair none of them.
+    # The website comes last: it needs the other two, so if all broke at once, how many
+    # proposals it gets would depend on which one failed a moment earlier.
+    results = []
+    for jobs in ({"dns-1": "bad_data", "db-1": "bad_config"}, {"web-1": "crash_on_bad_config"}):
+        drills = [
+            subprocess.Popen(
+                [sys.executable, str(LIVE / "drill.py"), "--servers", server, "--faults", fault],
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            for server, fault in jobs.items()
+        ]
+        results += [json.loads(d.communicate(timeout=200)[0].splitlines()[0]) for d in drills]
     assert [(r["server"], r["rehearsed"], r["proposals"]) for r in results] == [
         ("dns-1", True, ["restore_data: fixed"]),
-        ("web-1", True, ["restore_config: fixed"]),
         ("db-1", True, ["restore_config: fixed"]),
+        ("web-1", True, ["restore_config: fixed"]),
+    ]
+
+
+def test_repairs_only_the_server_that_started_it(lab: None, tmp_path: Path) -> None:
+    _wait_for_seconds(3)
+    results = tmp_path / "results.json"
+    # In the second one, the culprit looks healthy by its own checks.
+    command = [sys.executable, str(LIVE / "chains.py"), "--json", str(results), "--scenarios"]
+    done = subprocess.run(
+        [*command, "db-config", "dns-record"], capture_output=True, text=True, timeout=600
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert [(r["failed"], r["proposals"]) for r in json.loads(results.read_text())] == [
+        (["app-1", "db-1", "web-1"], [["db-1", "restore_config", "fixed", None]]),
+        (["app-1", "web-1"], [["dns-1", "restore_data", "fixed", "app-1"]]),
     ]
 
 
@@ -171,7 +189,7 @@ state = RemoteServer("10.89.53.41", read_key("read")).state()
 guard = RemoteGuard("http://10.89.53.50:9100", read_key("propose"))
 edit = Edit.parse(json.loads(sys.argv[1]))
 evidence = {"rehearsed": True, "trials": []}
-print(guard.propose("web-1", Fix.EDIT_CONFIG, state["fingerprint"], evidence, edit))
+print(guard.propose("web-1", Fix.EDIT_CONFIG, state["fingerprint"], evidence, edit, None))
 """
 
 
@@ -215,7 +233,7 @@ def _can_connect(container: str, host: str, port: int) -> bool:
 
 def test_the_lab_is_closed_off(lab: None) -> None:
     ids = _compose("ps", "-q").split()
-    assert len(ids) == 14
+    assert len(ids) == 16
     inspected = subprocess.run(
         ["docker", "inspect", *ids], capture_output=True, text=True, encoding="utf-8", check=True
     )

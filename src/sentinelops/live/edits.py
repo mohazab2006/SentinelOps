@@ -45,6 +45,7 @@ _ALLOWED: dict[tuple[str, str], tuple[re.Pattern[str], ...]] = {
         r"(?:http|events|server|types) \{|location /[\w/.-]* \{|\{|\}",
         r"http|events|server|types",
         rf"listen {_NUMBER}",
+        r"proxy_pass http://app:8000",
         rf"root /srv/live/data(?:/{_NAME})?",
         rf"index(?: {_NAME})+",
         rf"server_name(?: {_NAME})+",
@@ -52,6 +53,11 @@ _ALLOWED: dict[tuple[str, str], tuple[re.Pattern[str], ...]] = {
         r"daemon off|access_log off|error_log stderr|pid /tmp/nginx\.pid",
         rf"(?:client_body|proxy|fastcgi|uwsgi|scgi)_temp_path /tmp/{_NAME}",
         r"(?:default_type )?(?:text|image|application|font)/[a-z-]+(?: [a-z0-9]+)*",
+    ),
+    ("app", "shop.conf"): _patterns(
+        rf"port\s*=\s*{_NUMBER}",
+        rf"dns\s*=\s*dns:{_NUMBER}",
+        rf"database\s*=\s*[\w-]+\.lab\.test:{_NUMBER}",
     ),
     ("db", "postgresql.conf"): _patterns(
         r"listen_addresses\s*=\s*'(?:\*|0\.0\.0\.0|localhost)'",

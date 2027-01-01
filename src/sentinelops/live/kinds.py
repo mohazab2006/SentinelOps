@@ -80,6 +80,17 @@ KINDS: Mapping[str, Kind] = MappingProxyType(
                 ("nginx", "-e", "stderr", "-c", f"{ROOT}/live/config/nginx.conf"),
             ),
             Kind(
+                "app",
+                "the backend of a small shop, which reads its orders from a database",
+                (
+                    "python",
+                    "-m",
+                    "sentinelops.live.shop",
+                    f"{ROOT}/live/config/shop.conf",
+                    f"{ROOT}/live/data/page.txt",
+                ),
+            ),
+            Kind(
                 "db",
                 "PostgreSQL 17, a database",
                 (

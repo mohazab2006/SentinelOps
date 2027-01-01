@@ -1,8 +1,16 @@
 # The lab
 
 Real servers that are broken on purpose, and the programs that repair them:
-three DNS servers (CoreDNS) behind a load balancer, a website (nginx) and a
-database (PostgreSQL). All of it runs in containers on one machine.
+three DNS servers (CoreDNS) behind a load balancer, a website (nginx), the
+backend of a small shop (Python) and a database (PostgreSQL). All of it runs in
+containers on one machine.
+
+Some of them need each other, so one failure spreads:
+
+```
+web-1 (website) --> app-1 (shop) --> db-1 (database)
+                                 --> dns-1 (to find the database by name)
+```
 
 When a server fails, SentinelOps doesn't guess the cause:
 
@@ -15,6 +23,9 @@ When a server fails, SentinelOps doesn't guess the cause:
 4. It proposes that fix, with what it saw, and a person approves or rejects it.
 5. The **guard** carries it out on the real server, watches it, and undoes the
    fix if it didn't help.
+
+When several fail at once, it first works out [which one is to
+blame](#when-one-failure-causes-others).
 
 It is a test lab, not a production system. The containers share one machine and
 its clock, and nothing here copies hardware faults.
@@ -40,6 +51,7 @@ docker compose -f live/compose.yaml exec guard ops list
    problem: psql: error: connection to server at "10.89.53.42", port 5432 failed: ...
    on a copy, restart didn't help (psql: error: ...)
    on a copy, restore_config worked in 1.1s
+   this also brings back app-1 and web-1
 ```
 
 Approve it, then see what happened:
@@ -49,8 +61,9 @@ docker compose -f live/compose.yaml exec guard ops approve 1
 docker compose -f live/compose.yaml exec guard ops log
 ```
 
-- `sabotage` can do `crash`, `hang`, `bad_config`, `bad_data` and
-  `crash_on_bad_config`, on `dns-1`, `dns-2`, `dns-3`, `web-1` and `db-1`.
+- `sabotage` can do `crash`, `hang`, `bad_config`, `bad_data`,
+  `crash_on_bad_config` and `old_mistake`, on `dns-1`, `dns-2`, `dns-3`,
+  `web-1`, `app-1` and `db-1`. DNS servers also have `bad_record`.
 - `ops` can do `list`, `log`, `approve`, `reject`, `stop` and `resume`. After
   `stop`, no new fix starts.
 
@@ -59,6 +72,91 @@ Stop and remove everything. `-v` also removes the guard's log:
 ```bash
 docker compose -f live/compose.yaml down -v
 ```
+
+## When one failure causes others
+
+If the database dies, the shop and the website fail too, but fixing those would
+do nothing. `needs` in `services.toml` says who can't work without whom. That
+is only a hint: two servers can break at the same time, and the one to blame can
+look healthy. So SentinelOps tries the whole chain on copies:
+
+1. It suspects the failing servers that need no other failing one.
+2. It finds a fix for each suspect on its spare server, next to healthy copies of
+   whatever that one needs.
+3. It leaves the repaired copy running and puts copies of the other failing
+   servers next to it. Those that work again were only victims, and nothing is
+   proposed for them. Those that still fail have a problem of their own.
+
+If another server fails while a proposal waits, the proposal is taken back and it
+looks at all of them again.
+
+`ops list` shows what it found:
+
+```
+   this also brings back app-1 and web-1
+   web-1 will still be broken and come next
+```
+
+If two servers have to be fixed before the others work, the first line ends with,
+for example, `, with dns-1 fixed too`.
+
+### When the one to blame looks healthy
+
+`bad_record` makes `dns-1` send the shop to a wrong database address. Every other
+answer is right, so its own checks pass, and only the shop and the website fail:
+
+```bash
+docker compose -f live/compose.yaml exec dns-1 sabotage bad_record
+```
+
+When no fix works on the copy of the shop, SentinelOps tries fixes on copies of
+the servers it needs, and sees whether the shop's copy recovers:
+
+```
+#1 dns-1: restore_data [waiting]
+   problem: status 503 for /orders
+   dns-1 looks healthy itself, but it is why app-1 fails
+   ...
+   this also brings back app-1 and web-1
+   WARNING: anything stored since the good copy was made will be lost
+```
+
+### Does the map help?
+
+`chains.py` breaks servers in 15 ways: 12 with one cause and 3 with two at the
+same time. In 13 of them, a server fails that has no fault of its own. It approves
+every proposal, to see what would come of it. One run of each version on
+2027-01-01:
+
+| Version | Repaired | Wrong fixes carried out |
+|---|---|---|
+| The map, and a healthy-looking server can be to blame | 15 of 15 | 0 |
+| The map, but a healthy-looking server is never blamed | 14 of 15 | 0 |
+| No map: every server on its own | 13 of 15 | 22, in 10 of the 15 |
+
+A wrong fix is one on a server that had no fault, or the wrong one for its fault.
+Nearly all were restarts of the shop or the website while something they need was
+down.
+
+We made up these failures ourselves, and ran each once, so this shows that the
+method works here, not how often it would work elsewhere. Without the map, only
+the failing server is copied, so a copy of the shop runs next to whatever the other
+spare servers last held.
+
+To run it, start the lab with `LAB_MAX_FIXES=99 LAB_STEADY=5`, and with
+`LAB_TRUST_CHECKS=1` or `LAB_IGNORE_NEEDS=1` for the other two versions. Then:
+
+```bash
+python live/chains.py
+```
+
+### Limits
+
+- People write the map. A need that is missing from it is not considered.
+- Servers that look healthy are blamed one at a time. If two of them cause a
+  failure together, no fix is found.
+- For a server that looks healthy, only `restore_config` and `restore_data` are
+  tried. The AI model is never asked about it, only about the one that fails.
 
 ## Add the AI model (optional)
 
@@ -115,7 +213,12 @@ again, because these 15 cases are no longer unseen.
 
 Keep in mind that the mistakes are single wrong lines in short files, we wrote
 them ourselves, and the list of safe settings already narrows down what the model
-can write. `cases.toml` has them all. To run the 6 practice cases again:
+can write. `cases.toml` has them all.
+
+It was also measured before the website needed the shop, which made the website's
+config a line longer. On 2027-01-01, with that line, the model repaired 5 of the 6
+practice cases, and no longer the wrong port in `nginx.conf`, which it had
+repaired before. To run them again:
 
 ```bash
 docker compose -f live/compose.yaml --profile ai stop responder
@@ -131,6 +234,11 @@ docker compose -f live/compose.yaml --profile ai run --rm --no-deps -T responder
 - Nothing happens without an approval. It covers one exact fix, once, and has
   to come within five minutes.
 - It leaves a server alone that is healthy, or that changed since the rehearsal.
+- It doesn't touch a server while something that server needs is broken: that
+  comes first.
+- The one exception for a healthy-looking server is to cure a failing one that
+  needs it, and only if that was rehearsed. Both then have to stay healthy, or
+  the fix is undone.
 - A fix that wasn't rehearsed can only be a restart. That happens when the copy
   works, as it does after a hang: a copy has the server's files, not its memory.
 - One fix at a time, and at most three per server per hour.
@@ -148,8 +256,8 @@ since then is lost. The proposal says so.
 - Each program only has the keys for its own job. The responder can look and
   propose, but holds no key that changes a real server or approves a fix.
 - Containers run without root, without extra privileges, on a read-only file
-  system and with memory limits. Without the AI model they use about 700 MB
-  together; the model takes about 1 GB more.
+  system and with memory limits. Without the AI model, all sixteen use about
+  700 MB together; the model takes about 1 GB more.
 - No container can control Docker.
 
 The keys travel over plain HTTP inside the lab's own network. That would not be
@@ -158,21 +266,32 @@ good enough between real machines.
 ## Add a kind of server
 
 Add its start command to `kinds.py`, a check to `checks.py`, its safe settings to
-`edits.py`, a good config and
-data to `templates/`, and its servers to `services.toml`, plus a real and a
-spare container to `compose.yaml`. The responder, rehearsal and guard don't
-change.
+`edits.py`, a good config and data to `templates/`, and a real and a spare
+container to `compose.yaml`. The responder, rehearsal and guard don't change.
+
+In `services.toml`, a kind has its port, its spare server (`twin`) and the
+questions a healthy one answers (`checks`). A server has its kind, its address
+(`host`) and, if it can't work without others, their names:
+
+```toml
+app-1 = { kind = "app", host = "10.89.53.43", needs = ["dns-1", "db-1"] }
+```
+
+List only what it uses directly; the rest follows. Servers can't need each other
+in a circle, and a server and everything it needs must each have a spare of their
+own.
 
 ## Files
 
 | File | What it is |
 |---|---|
 | `compose.yaml`, `Dockerfile` | The containers, their networks and images |
-| `services.toml` | The servers, and what a healthy one answers |
+| `services.toml` | The servers, what a healthy one answers, and who needs whom |
 | `templates/` | The good config and data of each kind of server |
 | `setup.py` | Makes the keys |
 | `cases.toml` | Config mistakes for measuring the AI model |
 | `drill.py` | Breaks everything in every way and reports what was repaired |
+| `chains.py` | Breaks servers that need each other and checks who gets blamed |
 | `dnsdist.conf`, `prometheus.yaml` | Load balancer and metrics config |
 
 The programs are in `../src/sentinelops/live/`:
@@ -180,11 +299,12 @@ The programs are in `../src/sentinelops/live/`:
 | File | What it is |
 |---|---|
 | `helper.py` | Runs inside each server: starts it, copies it, applies and undoes fixes |
-| `responder.py`, `rehearsal.py` | Notice a failure, try fixes on a copy, propose one |
+| `responder.py`, `rehearsal.py` | Notice a failure, find the one to blame, try fixes on copies, propose one |
 | `guard.py`, `ops.py` | Apply the rules and approved fixes; the operator's command |
 | `kinds.py`, `checks.py`, `services.py` | What the servers are and when they are healthy |
 | `advisor.py`, `edits.py` | Ask the AI model; the list of changes it may suggest |
 | `bench.py` | Measures the AI model on spare servers |
+| `shop.py` | The shop's backend, which needs DNS and the database |
 | `sabotage.py` | Breaks a server |
 | `traffic.py` | Sends DNS queries and checks every answer |
 | `observe.py`, `watch.py` | Run the simulator's rules on real metrics, in watch-only mode |
@@ -214,9 +334,9 @@ To break every kind of server in all five ways, start the lab with
 `LAB_MAX_FIXES=99 LAB_STEADY=5`, then run `python live/drill.py`. It approves
 every proposal by itself.
 
-On 2026-12-31, one run repaired 15 of 15. A proposal came 15 to 52 seconds after
-the fault. In the 9 cases with bad files, a restart was tried on the copy first
-and didn't help. In the 3 hangs, the copy worked, so the restart was proposed
+On 2026-12-31, before the servers needed each other, one run repaired 15 of 15.
+A proposal came 15 to 52 seconds after the fault. In the 9 cases with bad files,
+a restart was tried on the copy first and didn't help. In the 3 hangs, the copy worked, so the restart was proposed
 without a rehearsal.
 
 Read this as "the parts work together", not as a success rate: the three fixes

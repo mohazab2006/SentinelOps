@@ -68,12 +68,13 @@ def _skip_name(packet: bytes, offset: int) -> int:
             return offset
 
 
-def judge(reply: bytes, address: str) -> Result:
-    """Decide whether ``reply`` gives ``address``. A malformed reply is ``WRONG``."""
+def _read_addresses(reply: bytes) -> tuple[int, list[str]]:
+    """Return the error code and the IPv4 addresses in ``reply``, up to where it is malformed."""
+    found: list[str] = []
+    code = 0
     try:
         _, flags, questions, answers, _, _ = _HEADER.unpack_from(reply)
-        if flags & 0x000F:
-            return Result.ERROR
+        code = flags & 0x000F
         offset = _HEADER.size
         for _ in range(questions):
             offset = _skip_name(reply, offset) + 4
@@ -81,12 +82,26 @@ def judge(reply: bytes, address: str) -> Result:
             offset = _skip_name(reply, offset)
             kind, _, _, length = _RECORD.unpack_from(reply, offset)
             offset += _RECORD.size
-            if kind == _TYPE_A and reply[offset : offset + length] == socket.inet_aton(address):
-                return Result.OK
+            if kind == _TYPE_A and len(reply[offset : offset + length]) == 4:
+                found.append(socket.inet_ntoa(reply[offset : offset + length]))
             offset += length
     except (struct.error, IndexError):
         pass
-    return Result.WRONG
+    return code, found
+
+
+def addresses(reply: bytes) -> list[str]:
+    """Return the IPv4 addresses in ``reply``; none if it is an error."""
+    code, found = _read_addresses(reply)
+    return [] if code else found
+
+
+def judge(reply: bytes, address: str) -> Result:
+    """Decide whether ``reply`` gives ``address``. A malformed reply is ``WRONG``."""
+    code, found = _read_addresses(reply)
+    if code:
+        return Result.ERROR
+    return Result.OK if address in found else Result.WRONG
 
 
 @dataclass(frozen=True, slots=True)

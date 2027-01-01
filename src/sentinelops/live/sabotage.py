@@ -52,6 +52,8 @@ def bad_config(kind: str) -> None:
         _edit(config / "Corefile", "lab.test:5300", "lab.example:5300")
     elif kind == "web":
         _edit(config / "nginx.conf", "/srv/live/data", "/srv/live/old-site")
+    elif kind == "app":
+        _edit(config / "shop.conf", "db.lab.test", "bd.lab.test")
     else:
         _edit(config / "pg_hba.conf", "trust # users", "reject # users")
     _relaunch()
@@ -63,6 +65,8 @@ def bad_data(kind: str) -> None:
     if kind == "dns":
         _edit(data / "lab.test.zone", "192.0.2.$", "203.0.113.$")
         _relaunch()
+    elif kind == "app":
+        _edit(data / "page.txt", "{total}", "{totl}")
     elif kind == "web":
         (data / "index.html").write_text("<h1>Welcome to nginx!</h1>\n")
     else:
@@ -75,7 +79,9 @@ def crash_on_bad_config(kind: str) -> None:
 
     A broken edit often goes unnoticed until the next restart.
     """
-    name = {"dns": "Corefile", "web": "nginx.conf", "db": "postgresql.conf"}[kind]
+    name = {"dns": "Corefile", "web": "nginx.conf", "app": "shop.conf", "db": "postgresql.conf"}[
+        kind
+    ]
     with (LIVE / "config" / name).open("a") as file:
         file.write("\nthis line { was meant for another file\n")
     crash(kind)
@@ -89,6 +95,7 @@ def old_mistake(kind: str) -> None:
     name, old, new = {
         "dns": ("Corefile", "lab.test.zone", "lab.tset.zone"),
         "web": ("nginx.conf", "listen 8080;", "listen 8008;"),
+        "app": ("shop.conf", "port = 8000", "port = 8080"),
         "db": ("postgresql.conf", "shared_buffers = 16MB", "shared_buffers = 16QB"),
     }[kind]
     for copy in ("good", "live"):
@@ -96,9 +103,21 @@ def old_mistake(kind: str) -> None:
     _relaunch()
 
 
+def bad_record(kind: str) -> None:
+    """Send the shop to the wrong database address, on a DNS server.
+
+    The server answers everything else correctly, so its own checks pass: only
+    the servers that need this one record fail.
+    """
+    if kind != "dns":
+        raise SystemExit("only a DNS server has records")
+    _edit(LIVE / "data" / "lab.test.zone", "10.89.53.42", "10.89.53.24")
+    _relaunch()
+
+
 FAULTS: dict[str, Callable[[str], None]] = {
     fault.__name__: fault
-    for fault in (crash, hang, bad_config, bad_data, crash_on_bad_config, old_mistake)
+    for fault in (crash, hang, bad_config, bad_data, crash_on_bad_config, old_mistake, bad_record)
 }
 
 

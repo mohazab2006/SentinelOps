@@ -11,6 +11,7 @@ FILES = {
     "dns": ["Corefile"],
     "web": ["nginx.conf"],
     "db": ["postgresql.conf", "pg_hba.conf"],
+    "app": ["shop.conf"],
 }
 
 
@@ -50,6 +51,15 @@ def test_every_line_of_the_good_configs_is_allowed(kind: str, file: str) -> None
         ("web", "nginx.conf", "autoindex on;"),
         # a statement without its end would join the next line's
         ("web", "nginx.conf", "listen 8080"),
+        ("web", "nginx.conf", "proxy_pass http://10.89.53.42:8000;"),
+        ("web", "nginx.conf", "proxy_pass http://app:8000/../secrets;"),
+        # asking other servers than the lab's own
+        ("app", "shop.conf", "dns = 8.8.8.8:53"),
+        ("app", "shop.conf", "dns = dns.evil.example:5300"),
+        ("app", "shop.conf", "database = evil.example:5432"),
+        ("app", "shop.conf", "database = db.lab.test:5432 password=x"),
+        ("app", "shop.conf", "page = /run/secrets/act"),
+        ("app", "page.txt", "100 orders, 5050 in total"),
         ("dns", "Corefile", "forward . 8.8.8.8"),
         ("dns", "Corefile", "file /run/secrets/act"),
         ("dns", "Corefile", "file /srv/live/data/../../../run/secrets/act"),
