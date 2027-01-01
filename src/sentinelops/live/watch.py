@@ -135,8 +135,9 @@ def main() -> None:
     while True:
         watcher.step()
         # Skip seconds that were missed instead of rushing through them.
-        due = max(due + 1.0, time.monotonic())
-        time.sleep(due - time.monotonic())
+        now = time.monotonic()
+        due = max(due + 1.0, now)
+        time.sleep(due - now)
 
 
 if __name__ == "__main__":

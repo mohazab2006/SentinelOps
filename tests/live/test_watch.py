@@ -1,5 +1,8 @@
+import sys
+
 import pytest
 
+from sentinelops.live import watch
 from sentinelops.live.observe import BlindError, Prometheus
 from sentinelops.live.watch import Watcher
 
@@ -81,3 +84,26 @@ def test_warmup_must_be_in_range() -> None:
     for warmup in (0, 121):
         with pytest.raises(ValueError, match="warmup"):
             Watcher(Lab(), lambda event: None, warmup)
+
+
+def test_slow_metrics_do_not_end_the_watcher(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    class SlowTime:
+        now = 0.0
+
+        def monotonic(self) -> float:
+            self.now += 3.0  # every look takes longer than the second it has
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) == 3:
+                raise KeyboardInterrupt
+
+    monkeypatch.setattr(watch, "time", SlowTime())
+    monkeypatch.setattr(watch.Watcher, "step", lambda self: None)
+    monkeypatch.setattr(sys, "argv", ["watch", "http://unused"])
+    with pytest.raises(KeyboardInterrupt):
+        watch.main()
+    assert slept == [0.0, 0.0, 0.0]
