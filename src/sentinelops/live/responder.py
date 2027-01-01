@@ -257,7 +257,7 @@ class Responder:
         for plan in plans:
             if (number := self._propose(plan)) is not None:
                 numbers[number] = plan
-        self._follow(numbers)
+        self._follow(numbers, set(broken))
 
     def _prepare(self, name: str, broken: Mapping[str, str], ready: set[str]) -> str | None:
         """Put a copy of everything ``name`` needs on the spares.
@@ -426,10 +426,22 @@ class Responder:
                     return None
             self._sleep(5)  # the guard is stopped: ask again until someone resumes it
 
-    def _follow(self, numbers: dict[int, _Plan]) -> None:
-        """Wait for every outcome, taking back proposals that stop fitting their server."""
+    def _follow(self, numbers: dict[int, _Plan], known: set[str]) -> None:
+        """Wait for every outcome, taking back proposals that stop fitting.
+
+        Args:
+            numbers: The proposals.
+            known: The servers that failed when they were made. If another one fails
+                while they wait, the incident is a different one and starts again.
+        """
         good = dict.fromkeys(numbers, 0)
+        bad = dict.fromkeys(self._group, 0)
         while numbers:
+            found = self._look()
+            known = {name for name in known if found[name] is not None}
+            new = set(self._suspects(found)) - known
+            bad = {name: bad[name] + 1 if name in new else 0 for name in bad}
+            failed = [name for name in bad if bad[name] >= BAD_LOOKS]
             for number, plan in list(numbers.items()):
                 status, _ = self._guard.status(number)
                 if status not in ("waiting", "approved", "running"):
@@ -437,12 +449,14 @@ class Responder:
                     if status == "rejected":
                         self._leave(plan.symptom or plan.service, "left to a person")
                 elif status == "waiting":
-                    patient = self._group[plan.symptom or plan.service]
-                    good[number] = good[number] + 1 if patient.problem() is None else 0
+                    patient = plan.symptom or plan.service
+                    good[number] = good[number] + 1 if found[patient] is None else 0
                     if good[number] >= GOOD_LOOKS:
                         self._withdraw(number, "the server is healthy again")
                     elif self._changed(plan):
                         self._withdraw(number, "the server has changed since this was proposed")
+                    elif failed:
+                        self._withdraw(number, f"{failed[0]} fails too now, so looking again")
             self._sleep(1)
 
     def _withdraw(self, number: int, reason: str) -> None:

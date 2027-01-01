@@ -87,6 +87,9 @@ look healthy. So SentinelOps tries the whole chain on copies:
    servers next to it. Those that work again were only victims, and nothing is
    proposed for them. Those that still fail have a problem of their own.
 
+If another server fails while a proposal waits, the proposal is taken back and it
+looks at all of them again.
+
 `ops list` shows what it found:
 
 ```
@@ -210,7 +213,12 @@ again, because these 15 cases are no longer unseen.
 
 Keep in mind that the mistakes are single wrong lines in short files, we wrote
 them ourselves, and the list of safe settings already narrows down what the model
-can write. `cases.toml` has them all. To run the 6 practice cases again:
+can write. `cases.toml` has them all.
+
+It was also measured before the website needed the shop, which made the website's
+config a line longer. On 2027-01-01, with that line, the model repaired 5 of the 6
+practice cases, and no longer the wrong port in `nginx.conf`, which it had
+repaired before. To run them again:
 
 ```bash
 docker compose -f live/compose.yaml --profile ai stop responder
@@ -327,8 +335,8 @@ To break every kind of server in all five ways, start the lab with
 every proposal by itself.
 
 On 2026-12-31, before the servers needed each other, one run repaired 15 of 15.
-A proposal came 15 to 52 seconds after the fault. In the 9 cases with bad files, a restart was tried on the copy first
-and didn't help. In the 3 hangs, the copy worked, so the restart was proposed
+A proposal came 15 to 52 seconds after the fault. In the 9 cases with bad files,
+a restart was tried on the copy first and didn't help. In the 3 hangs, the copy worked, so the restart was proposed
 without a rehearsal.
 
 Read this as "the parts work together", not as a success rate: the three fixes

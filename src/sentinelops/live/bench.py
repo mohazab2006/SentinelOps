@@ -15,7 +15,6 @@ import sys
 import tarfile
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from sentinelops.live.advisor import Advisor, Broken
@@ -89,13 +88,17 @@ def main() -> None:
     args = parser.parse_args()
     cases = [c for c in tomllib.load(sys.stdin.buffer)["case"] if c["split"] == args.split]
     look, change = read_key("read"), read_key("twin")
+    services = load_services()
     by_kind: dict[str, Service] = {}
-    for service in load_services().values():
+    for service in services.values():
         if any(case["kind"] == service.kind for case in cases):
             by_kind.setdefault(service.kind, service)
     advisor = Advisor(args.model)
 
     def run_kind(service: Service) -> list[dict[str, object]]:
+        # Whatever an earlier kind left broken would make this one fail too.
+        for need in (services[name] for name in service.needs):
+            RemoteServer(need.twin, change).load(RemoteServer(need.host, look).snapshot())
         healthy = RemoteServer(service.host, look).snapshot()
         spare = RemoteServer(service.twin, change)
         good = Broken.from_snapshot(service, "", healthy).config
@@ -116,8 +119,8 @@ def main() -> None:
             results.append(result)
         return results
 
-    with ThreadPoolExecutor() as pool:
-        results = [r for part in pool.map(run_kind, by_kind.values()) for r in part]
+    # One kind after the other, because they need each other's spare servers.
+    results = [result for service in by_kind.values() for result in run_kind(service)]
     repaired = sum(r["outcome"] == "repaired" for r in results)
     first = sum(r["outcome"] == "repaired" and r["answers"] == 1 for r in results)
     print(f"{repaired} of {len(results)} repaired, {first} with the first answer")

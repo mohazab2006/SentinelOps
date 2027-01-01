@@ -259,6 +259,54 @@ def test_takes_back_a_proposal_when_the_server_changes() -> None:
     assert guard.withdrawn == ["the server has changed since this was proposed"]
 
 
+@pytest.mark.parametrize("outcome", ["waiting", "running"])
+def test_looks_again_when_another_server_fails_while_a_fix_waits(outcome: str) -> None:
+    guard = FakeGuard(outcome)
+    servers = {"db-1": FakeServer(broken=False), "web-1": FakeServer()}
+    spares = {"db-1": FakeServer(Fix.RESTART), "web-1": FakeServer(Fix.RESTORE_CONFIG)}
+    lab = Lab(guard, servers, spares, {"web-1": ("db-1",)})
+    looks = 0
+
+    def sleep() -> None:
+        nonlocal looks
+        looks += 1
+        servers["db-1"].broken = looks >= 3
+        if looks == 20:
+            guard.outcome = "fixed"
+
+    lab.clock.on_sleep = sleep
+    lab.handle()
+    assert [p.service for p in guard.proposed] == ["web-1"]
+    if outcome == "running":  # a fix under way is left to finish
+        assert guard.withdrawn == []
+        return
+    assert guard.withdrawn == ["db-1 fails too now, so looking again"]
+    assert looks < 10
+
+    guard.outcome, lab.clock.on_sleep = "fixed", lambda: None
+    lab.responder.handle(lab.responder._wait_until_broken())
+    assert guard.proposed[1].service == "db-1"
+    assert guard.proposed[1].evidence["own_problem"] == ["web-1"]
+
+
+def test_a_victim_that_fails_late_does_not_start_the_incident_again() -> None:
+    guard = FakeGuard("waiting")
+    servers = {"db-1": FakeServer(), "web-1": FakeServer(broken=False)}
+    spares = {"db-1": FakeServer(Fix.RESTART), "web-1": FakeServer()}
+    lab = Lab(guard, servers, spares, {"web-1": ("db-1",)})
+    looks = 0
+
+    def sleep() -> None:
+        nonlocal looks
+        looks += 1
+        if looks == 20:
+            guard.outcome = "fixed"
+
+    lab.clock.on_sleep = sleep
+    lab.responder.handle({"db-1": "no answer"})
+    assert guard.withdrawn == []
+
+
 @pytest.fixture(autouse=True)
 def readable_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     def read(service: FakeService, problem: str, snapshot: bytes) -> Broken:
