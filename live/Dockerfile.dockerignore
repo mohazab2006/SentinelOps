@@ -1,4 +1,4 @@
 *
-!live/Corefile
-!live/lab.test.zone
-!src/sentinelops/live/*.py
+!live/templates
+!live/services.toml
+!src/sentinelops/**/*.py

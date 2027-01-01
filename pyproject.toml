@@ -68,6 +68,7 @@ convention = "google"
 # --------------------------------------------------------------------------- mypy
 [tool.mypy]
 python_version = "3.11"
+platform = "linux"  # the lab's programs run in Linux containers
 strict = true
 files = ["src"]
 warn_unreachable = true

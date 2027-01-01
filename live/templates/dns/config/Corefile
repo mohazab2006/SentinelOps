@@ -1,6 +1,7 @@
 # One DNS server of the lab. It answers only for lab.test, a name reserved for
 # testing (RFC 6761), and forwards nothing.
 lab.test:5300 {
-    file /etc/coredns/lab.test.zone
+    file /srv/live/data/lab.test.zone
     errors
+    prometheus :9153
 }

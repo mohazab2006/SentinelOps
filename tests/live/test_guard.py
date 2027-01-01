@@ -1,0 +1,270 @@
+import json
+import threading
+from collections.abc import Callable, Iterator
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from fakes import Clock, FakeServer, FakeService
+
+from sentinelops.live.guard import EXPIRES, MAX_FIXES, Guard, _Api
+from sentinelops.live.kinds import Fix
+from sentinelops.live.rpc import RemoteError, call
+
+REHEARSED = {"rehearsed": True, "trials": []}
+
+
+class Setup:
+    def __init__(self, database: Path, *cures: Fix) -> None:
+        self.server = FakeServer(*cures)
+        self.clock = Clock()
+        self.database = database
+        self.guard = self.start()
+
+    def start(self) -> Guard:
+        return Guard(
+            {"db-1": FakeService(self.server)},
+            lambda service: self.server,
+            self.database,
+            steady_seconds=10,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+        )
+
+    def propose(self, fix: Fix | str = Fix.RESTART, **changes: object) -> int:
+        wanted = {"service": "db-1", "fix": str(fix), "fingerprint": "as rehearsed"}
+        return self.guard.propose(**{**wanted, "evidence": REHEARSED, **changes})
+
+    def status(self, number: int) -> str:
+        return str(self.guard.proposal(number)["status"])
+
+
+@pytest.fixture
+def make(tmp_path: Path) -> Callable[..., Setup]:
+    return lambda *cures: Setup(tmp_path / "guard.db", *cures)
+
+
+def test_nothing_happens_without_an_approval(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTART)
+    number = lab.propose()
+    assert lab.guard.work() is False
+    assert lab.server.calls == []
+    assert lab.status(number) == "waiting"
+
+
+def test_an_approval_covers_one_fix_once(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTART)
+    number = lab.propose()
+    lab.guard.approve(number)
+    assert lab.guard.work() is True
+    assert lab.status(number) == "fixed"
+    lab.server.broken = True
+    assert lab.guard.work() is False
+    with pytest.raises(RemoteError, match="not waiting"):
+        lab.guard.approve(number)
+    assert lab.server.calls == ["restart"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "status"),
+    [
+        ({"service": "router"}, 403),
+        ({"fix": "rm -rf /"}, 403),
+        ({"fingerprint": ""}, 400),
+        ({"fix": "restore_data", "evidence": {"rehearsed": False}}, 403),
+        ({"fix": "restore_config", "evidence": {"rehearsed": "yes"}}, 403),
+    ],
+)
+def test_refuses_what_the_rules_forbid(
+    make: Callable[..., Setup], changes: dict[str, object], status: int
+) -> None:
+    with pytest.raises(RemoteError) as refused:
+        make().propose(**changes)
+    assert refused.value.status == status
+
+
+def test_leaves_a_healthy_server_alone(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTART)
+    number = lab.propose()
+    lab.guard.approve(number)
+    lab.server.broken = False
+    lab.guard.work()
+    assert lab.status(number) == "cancelled"
+    with pytest.raises(RemoteError, match="healthy"):
+        lab.propose()
+    assert lab.server.calls == []
+
+
+def test_leaves_a_server_alone_that_changed_since_the_rehearsal(
+    make: Callable[..., Setup],
+) -> None:
+    lab = make(Fix.RESTART)
+    number = lab.propose()
+    lab.guard.approve(number)
+    lab.server.fingerprint = "edited by someone"
+    lab.guard.work()
+    assert lab.status(number) == "cancelled"
+    assert lab.server.calls == []
+
+
+def test_undoes_a_fix_that_did_not_help(make: Callable[..., Setup]) -> None:
+    lab = make()
+    number = lab.propose(Fix.RESTORE_DATA)
+    lab.guard.approve(number)
+    lab.guard.work()
+    assert lab.server.calls == ["restore_data", "undo"]
+    assert lab.status(number) == "undone"
+
+
+def test_a_restart_that_did_not_help_is_reported_as_failed(make: Callable[..., Setup]) -> None:
+    lab = make()
+    number = lab.propose()
+    lab.guard.approve(number)
+    lab.guard.work()
+    assert lab.server.calls == ["restart"]
+    assert lab.status(number) == "failed"
+
+
+def test_undoes_a_fix_that_did_not_hold(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTORE_CONFIG)
+    number = lab.propose(Fix.RESTORE_CONFIG)
+    lab.guard.approve(number)
+    fixed_at = lab.clock.now
+    lab.clock.on_sleep = lambda: setattr(lab.server, "broken", lab.clock.now > fixed_at + 6)
+    lab.guard.work()
+    assert lab.status(number) == "undone"
+
+
+def test_a_server_that_keeps_flipping_does_not_hold_up_the_guard(
+    make: Callable[..., Setup],
+) -> None:
+    lab = make(Fix.RESTORE_CONFIG)
+    number = lab.propose(Fix.RESTORE_CONFIG)
+    lab.guard.approve(number)
+    lab.clock.on_sleep = lambda: setattr(lab.server, "broken", not lab.server.broken)
+    lab.guard.work()
+    assert lab.status(number) == "undone"
+    assert "now and then" in str(lab.guard.proposal(number)["detail"])
+
+
+def test_an_old_proposal_can_not_be_approved(make: Callable[..., Setup]) -> None:
+    lab = make()
+    number = lab.propose()
+    lab.clock.now += EXPIRES + 1
+    with pytest.raises(RemoteError, match="expired"):
+        lab.guard.approve(number)
+
+
+def test_a_newer_proposal_replaces_one_still_waiting(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.RESTORE_DATA)
+    old, new = lab.propose(), lab.propose(Fix.RESTORE_DATA)
+    assert (lab.status(old), lab.status(new)) == ("cancelled", "waiting")
+    with pytest.raises(RemoteError, match="cancelled"):
+        lab.guard.approve(old)
+    lab.guard.approve(new)
+    with pytest.raises(RemoteError, match="under way"):
+        lab.propose()
+    with pytest.raises(RemoteError, match="approved"):
+        lab.guard.withdraw(new, "changed my mind")
+    lab.guard.work()
+    assert lab.server.calls == ["restore_data"]
+
+
+def test_a_waiting_proposal_can_be_rejected_or_withdrawn(make: Callable[..., Setup]) -> None:
+    lab = make()
+    first = lab.propose()
+    lab.guard.reject(first)
+    second = lab.propose()
+    lab.guard.withdraw(second, "healthy again")
+    assert (lab.status(first), lab.status(second)) == ("rejected", "cancelled")
+    assert lab.guard.work() is False
+
+
+def test_gives_up_on_a_server_that_keeps_failing(make: Callable[..., Setup]) -> None:
+    lab = make()
+    for _ in range(MAX_FIXES):
+        lab.guard.approve(lab.propose())
+        lab.guard.work()
+    with pytest.raises(RemoteError) as refused:
+        lab.propose()
+    assert refused.value.status == 429
+    lab.clock.now += 3600
+    lab.propose()
+
+
+def test_the_stop_button_wins_over_an_approval_and_survives_a_restart(
+    make: Callable[..., Setup],
+) -> None:
+    lab = make(Fix.RESTART)
+    number = lab.propose()
+    lab.guard.approve(number)
+    lab.guard.set_stopped(True)
+    lab.guard.work()
+    assert lab.status(number) == "cancelled"
+    lab.guard = lab.start()
+    with pytest.raises(RemoteError, match="stopped"):
+        lab.propose()
+    lab.guard.set_stopped(False)
+    lab.propose()
+    assert lab.server.calls == []
+
+
+def test_a_guard_that_died_never_repeats_a_fix(make: Callable[..., Setup]) -> None:
+    lab = make()
+
+    class PowerCutError(Exception): ...
+
+    def die(seconds: float) -> None:
+        raise PowerCutError
+
+    number = lab.propose()
+    lab.guard.approve(number)
+    lab.guard._sleep = die
+    with pytest.raises(PowerCutError):
+        lab.guard.work()
+    lab.guard = lab.start()
+    assert lab.status(number) == "interrupted"
+    assert lab.guard.work() is False
+    assert lab.server.calls == ["restart"]
+
+
+@pytest.fixture
+def api(make: Callable[..., Setup]) -> Iterator[tuple[str, Setup]]:
+    lab = make(Fix.RESTART)
+    keys = {"propose_key": "p" * 32, "operator_key": "o" * 32}
+    http = ThreadingHTTPServer(("127.0.0.1", 0), type("Api", (_Api,), {"guard": lab.guard, **keys}))
+    threading.Thread(target=http.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{http.server_port}", lab
+    finally:
+        http.shutdown()
+        http.server_close()
+
+
+def test_each_key_only_does_its_own_job(api: tuple[str, Setup]) -> None:
+    url, lab = api
+    wanted = {"service": "db-1", "fix": "restart", "fingerprint": "x", "evidence": REHEARSED}
+    proposal = json.dumps(wanted).encode()
+    for path, key, body in (
+        ("propose", "o" * 32, proposal),
+        ("propose", "x" * 32, proposal),
+        ("propose", "", proposal),
+        ("approve", "p" * 32, b'{"id": 1}'),
+        ("resume", "p" * 32, b"{}"),
+        ("stop", "p" * 32, b"{}"),
+    ):
+        with pytest.raises(RemoteError) as refused:
+            call(f"{url}/{path}", key, body)
+        assert refused.value.status == 403
+
+    number = json.loads(call(f"{url}/propose", "p" * 32, proposal))["id"]
+    call(f"{url}/approve", "o" * 32, json.dumps({"id": number}).encode())
+    assert lab.status(number) == "approved"
+
+
+def test_bad_requests_get_an_answer(api: tuple[str, Setup]) -> None:
+    url, _ = api
+    for body, status in ((b"not json", 400), (b"{}", 400), (b"x" * 70_000, 413)):
+        with pytest.raises(RemoteError) as refused:
+            call(f"{url}/propose", "p" * 32, body)
+        assert refused.value.status in (status, 0)  # a huge body may be cut off while sending

@@ -78,7 +78,7 @@ jobs:
         run: npm run build
 
   lab:
-    name: Break and check real DNS servers
+    name: Break and repair real servers
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -93,7 +93,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
-      - name: Start the lab, crash a server and check the traffic
+      - name: Start the lab, break servers and check the repairs
         run: uv run pytest tests/live/test_lab.py
         env:
           SENTINELOPS_LAB: "1"
