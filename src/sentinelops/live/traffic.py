@@ -111,7 +111,8 @@ class _Client(asyncio.DatagramProtocol):
             return
         query = self.pending.pop(int.from_bytes(data[:2], "big"), None)
         if query is not None:  # otherwise a reply that came after its timeout
-            self.record(query.second, judge(data, query.address))
+            late = query.deadline <= asyncio.get_running_loop().time()
+            self.record(query.second, Result.TIMEOUT if late else judge(data, query.address))
 
     def error_received(self, exc: Exception) -> None:
         """Ignore network errors: the query they belong to times out."""

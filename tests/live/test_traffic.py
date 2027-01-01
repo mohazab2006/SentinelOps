@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from sentinelops.live.traffic import Result, encode_query, judge, run
+from sentinelops.live.traffic import Result, _Client, _Pending, encode_query, judge, run
 
 
 def _reply(query: bytes, *addresses: str, rcode: int = 0) -> bytes:
@@ -90,6 +90,18 @@ def test_counts_every_query_once_by_its_result(capsys: pytest.CaptureFixture[str
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [line["sent"] for line in lines if "second" in line] == [40, 40]
     assert all(line["failed_share"] == 0.75 for line in lines if "second" in line)
+
+
+def test_a_reply_after_its_deadline_is_a_timeout() -> None:
+    async def receive(seconds_left: float) -> Result:
+        client = _Client()
+        now = asyncio.get_running_loop().time()
+        client.pending[1] = _Pending(0, "192.0.2.7", now + seconds_left)
+        client.datagram_received(_reply(encode_query(1, "host-7.lab.test"), "192.0.2.7"), None)
+        return next(iter(client.counts[0]))
+
+    assert asyncio.run(receive(-0.001)) is Result.TIMEOUT
+    assert asyncio.run(receive(10)) is Result.OK
 
 
 def test_gives_up_when_no_right_answer_comes() -> None:

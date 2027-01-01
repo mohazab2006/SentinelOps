@@ -3,4 +3,5 @@
 lab.test:5300 {
     file /etc/coredns/lab.test.zone
     errors
+    prometheus :9153
 }

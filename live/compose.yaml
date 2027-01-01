@@ -1,4 +1,5 @@
-# SentinelOps lab: three real DNS servers, a load balancer and test traffic.
+# SentinelOps lab: three real DNS servers, a load balancer, test
+# traffic, metrics, and the rules in watch-only mode.
 # The network is internal and no port is published, so nothing here can reach,
 # or be reached from, anything outside it.
 name: sentinelops-lab
@@ -16,6 +17,7 @@ x-dns: &dns
   build:
     context: ..
     dockerfile: live/Dockerfile
+    target: lab
   command:
     - python
     - -m
@@ -25,7 +27,7 @@ x-dns: &dns
     - -conf
     - /etc/coredns/Corefile
   tmpfs: ["/run/lab:uid=10001,mode=0700,size=1m"]
-  mem_limit: 96m
+  mem_limit: 160m
 
 services:
   dns-1:
@@ -54,6 +56,40 @@ services:
     depends_on: [balancer, dns-1]
     mem_limit: 96m
     networks: { lab: { ipv4_address: 10.89.53.20 } }
+
+  prometheus:
+    <<: *locked-down
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2h
+      # Forget a reading after 5 seconds, so old ones are never taken for current.
+      - --query.lookback-delta=5s
+    volumes: ["./prometheus.yaml:/etc/prometheus/prometheus.yml:ro"]
+    tmpfs: ["/prometheus:uid=65534,mode=0700,size=64m"]
+    mem_limit: 256m
+    networks: { lab: { ipv4_address: 10.89.53.30 } }
+
+  watcher:
+    <<: *locked-down
+    image: sentinelops-lab-watcher
+    build:
+      context: ..
+      dockerfile: live/Dockerfile
+      target: watcher
+    command:
+      - python
+      - -m
+      - sentinelops.live.watch
+      - http://10.89.53.30:9090
+      - --warmup
+      - ${LAB_WARMUP:-120}
+    environment: { OPENBLAS_NUM_THREADS: "1" }
+    init: true
+    depends_on: [prometheus, traffic]
+    mem_limit: 128m
+    networks: { lab: { ipv4_address: 10.89.53.31 } }
 
 networks:
   lab:
