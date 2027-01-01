@@ -303,6 +303,13 @@ rate-limits Paris, failing 6.1% of queries; SentinelOps asks for a repair 17
 seconds in and fails 0.9%. `--agents` picks other agents. It takes about a
 minute and a half, most of it fitting the SentinelOps models.
 
+## Real DNS lab (in progress)
+
+Everything above runs in the simulator. [`live/`](live/README.md) is the start
+of the next step: real DNS servers in containers on one machine, which are
+broken on purpose. The agent is not connected to them yet. The version
+submitted for COMP 3106 is tagged `course-final`.
+
 ## Development
 
 ```bash
@@ -332,6 +339,8 @@ src/sentinelops/
   baselines/  threshold-rule baseline and ablations
   eval/       experiment harness and statistics
   api/        API for the operations console
+  live/       programs that run inside the real DNS lab
+live/         the lab: three DNS servers, a load balancer and test traffic
 web/          operations console (React, TypeScript, globe)
 tests/        unit and integration tests
 docs/         architecture notes and screenshots

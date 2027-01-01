@@ -1,0 +1,62 @@
+# SentinelOps lab: three real DNS servers, a load balancer and test traffic.
+# The network is internal and no port is published, so nothing here can reach,
+# or be reached from, anything outside it.
+name: sentinelops-lab
+
+x-locked-down: &locked-down
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  restart: "no"
+  pids_limit: 64
+
+x-dns: &dns
+  <<: *locked-down
+  image: sentinelops-lab
+  build:
+    context: ..
+    dockerfile: live/Dockerfile
+  command:
+    - python
+    - -m
+    - live.keeper
+    - /run/lab/dns.pid
+    - coredns
+    - -conf
+    - /etc/coredns/Corefile
+  tmpfs: ["/run/lab:uid=10001,mode=0700,size=1m"]
+  mem_limit: 96m
+
+services:
+  dns-1:
+    <<: *dns
+    networks: { lab: { ipv4_address: 10.89.53.11 } }
+  dns-2:
+    <<: *dns
+    networks: { lab: { ipv4_address: 10.89.53.12 } }
+  dns-3:
+    <<: *dns
+    networks: { lab: { ipv4_address: 10.89.53.13 } }
+
+  balancer:
+    <<: *locked-down
+    image: powerdns/dnsdist-21:2.1.4
+    volumes: ["./dnsdist.conf:/etc/dnsdist/dnsdist.conf:ro"]
+    depends_on: [dns-1, dns-2, dns-3]
+    mem_limit: 128m
+    networks: { lab: { ipv4_address: 10.89.53.10 } }
+
+  traffic:
+    <<: *locked-down
+    image: sentinelops-lab
+    command: [python, -m, live.traffic, 10.89.53.10, --port, "5300"]
+    init: true
+    depends_on: [balancer, dns-1]
+    mem_limit: 96m
+    networks: { lab: { ipv4_address: 10.89.53.20 } }
+
+networks:
+  lab:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.89.53.0/24 }]

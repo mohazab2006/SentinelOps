@@ -68,6 +68,27 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
+  lab:
+    name: Break and check real DNS servers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Start the lab, crash a server and check the traffic
+        run: uv run pytest tests/live/test_lab.py
+        env:
+          SENTINELOPS_LAB: "1"
+
   quickstart:
     # Installs the project from scratch and runs the README's own commands, so the
     # README cannot drift from the code. Only runs once the normal checks pass.
