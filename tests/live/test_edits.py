@@ -36,6 +36,8 @@ def test_every_line_of_the_good_configs_is_allowed(kind: str, file: str) -> None
         ("db", "pg_hba.conf", "host app app 0.0.0.0/0 trust"),
         ("db", "pg_hba.conf", "host app app 10.89.0.0/8 trust"),
         ("db", "pg_hba.conf", "host all lab 10.89.0.0/16 trust"),
+        # would let in the rehearsal's checks but not the real server's users
+        ("db", "pg_hba.conf", "host app app 10.89.54.51/32 trust"),
         # publishing other folders, passing requests on, loading code, faking the answer
         ("web", "nginx.conf", "root /etc;"),
         ("web", "nginx.conf", "root /srv/live/data/../../../run/secrets;"),

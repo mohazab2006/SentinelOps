@@ -62,8 +62,9 @@ _ALLOWED: dict[tuple[str, str], tuple[re.Pattern[str], ...]] = {
     ),
     ("db", "pg_hba.conf"): _patterns(
         r"local (?:all|replication) lab trust",
-        # Only the one user, on the one database, from the lab's own addresses.
-        r"host app app 10\.89\.\d{1,3}\.\d{1,3}/(?:1[6-9]|2\d|3[0-2]) (?:trust|reject)",
+        # Only the one user, on the one database, from all of the lab's addresses. Letting in a
+        # single address could work on the copy alone, where the checks come from another one.
+        r"host app app 10\.89\.0\.0/16 (?:trust|reject)",
     ),
 }
 

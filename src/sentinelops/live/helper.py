@@ -163,7 +163,7 @@ class Server:
             data = self.root / "live" / "data"
             if state["running"] and not self.kind.data_is_fixed:
                 data = Path(scratch) / "data"
-                _copy_running_database(data)
+                _copy_running_database(self.root / "live" / "data", data)
             buffer = io.BytesIO()
             with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=1) as tar:
                 tar.add(data, "live/data", filter=self._without_leftovers)
@@ -271,9 +271,14 @@ def _replace(source: Path, target: Path) -> None:
     shutil.copytree(source, target)
 
 
-def _copy_running_database(target: Path) -> None:
+def _copy_running_database(source: Path, target: Path) -> None:
     """Copy a running PostgreSQL. Copying its files directly could give a broken copy."""
-    command = ["pg_basebackup", "-h", "/tmp", "-D", str(target), "-X", "stream", "-c", "fast"]
+    try:  # its port may be exactly what is wrong, so ask the server which one it uses
+        port = (source / "postmaster.pid").read_text().splitlines()[3]
+    except (OSError, IndexError) as error:
+        raise RemoteError(503, "the running database doesn't say which port it uses") from error
+    command = ["pg_basebackup", "-h", "/tmp", "-p", port, "-D", str(target)]
+    command += ["-X", "stream", "-c", "fast"]
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired as error:
