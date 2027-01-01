@@ -14,8 +14,10 @@ import time
 from collections.abc import Callable
 from typing import Protocol
 
+from sentinelops.live.advisor import Advisor, Broken
+from sentinelops.live.edits import Edit
 from sentinelops.live.kinds import Fix
-from sentinelops.live.rehearsal import Rehearsal, RemoteServer, rehearse
+from sentinelops.live.rehearsal import RemoteServer, Stage, consult, rehearse
 from sentinelops.live.rpc import RemoteError, call, read_key
 from sentinelops.live.services import Service, load_services
 
@@ -32,7 +34,14 @@ RETRY_SECONDS = 30
 class GuardClient(Protocol):
     """What the responder needs from the guard."""
 
-    def propose(self, service: str, fix: Fix, fingerprint: str, evidence: dict[str, object]) -> int:
+    def propose(
+        self,
+        service: str,
+        fix: Fix,
+        fingerprint: str,
+        evidence: dict[str, object],
+        edit: Edit | None,
+    ) -> int:
         """File a proposal and return its number."""
         ...
 
@@ -57,13 +66,21 @@ class RemoteGuard:
         self._url = url
         self._key = key
 
-    def propose(self, service: str, fix: Fix, fingerprint: str, evidence: dict[str, object]) -> int:
+    def propose(
+        self,
+        service: str,
+        fix: Fix,
+        fingerprint: str,
+        evidence: dict[str, object],
+        edit: Edit | None,
+    ) -> int:
         """File a proposal and return its number."""
         wanted = {
             "service": service,
             "fix": fix.value,
             "fingerprint": fingerprint,
             "evidence": evidence,
+            "edit": None if edit is None else edit.to_json(),
         }
         answer = call(f"{self._url}/propose", self._key, json.dumps(wanted).encode())
         return int(json.loads(answer)["id"])
@@ -94,7 +111,8 @@ class Responder:
         spare: The server to rehearse on.
         spare_lock: Held while rehearsing, because servers of a kind share a spare.
         guard: Where proposals go.
-        rehearsing: Does the rehearsal.
+        advisor: The AI model to ask when no built-in fix works, if there is one.
+        stage: Sets up a rehearsal.
         sleep: Waits for some seconds.
     """
 
@@ -106,7 +124,8 @@ class Responder:
         spare_lock: threading.Lock,
         guard: GuardClient,
         *,
-        rehearsing: Callable[[Service, bytes, RemoteServer], Rehearsal] = rehearse,
+        advisor: Advisor | None = None,
+        stage: Callable[[Service, bytes, RemoteServer], Stage] = Stage,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         """Store the parts; call :meth:`run` to start."""
@@ -115,7 +134,8 @@ class Responder:
         self._spare = spare
         self._spare_lock = spare_lock
         self._guard = guard
-        self._rehearsing = rehearsing
+        self._advisor = advisor
+        self._stage = stage
         self._sleep = sleep
 
     def run(self) -> None:
@@ -148,12 +168,21 @@ class Responder:
                 f"its host doesn't answer either ({error}), so a person must look"
             )
             return
-        fix, evidence = self._find_fix(found)
+        fix, evidence, edit = self._find_fix(found)
         if fix is None:
-            self._leave_to_person("no known fix works on a copy, so a person must look")
+            self._leave_to_person("nothing that was tried works on a copy, so a person must look")
             return
         try:
-            number = self._guard.propose(name, fix, str(before["fingerprint"]), evidence)
+            number = None
+            while number is None:
+                try:
+                    number = self._guard.propose(
+                        name, fix, str(before["fingerprint"]), evidence, edit
+                    )
+                except RemoteError as error:
+                    if error.status != 423:
+                        raise
+                    self._sleep(5)  # the guard is stopped: ask again until someone resumes it
         except RemoteError as error:
             if error.status == 409:
                 return  # healthy again, or a fix is already under way
@@ -190,21 +219,36 @@ class Responder:
         except RemoteError:
             return False  # can't tell; the guard checks again before it acts
 
-    def _find_fix(self, found: str) -> tuple[Fix | None, dict[str, object]]:
+    def _find_fix(self, found: str) -> tuple[Fix | None, dict[str, object], Edit | None]:
         guess: dict[str, object] = {"rehearsed": False, "problem": found}
         try:
             snapshot = self._server.snapshot()
         except RemoteError as error:
-            return Fix.RESTART, {**guess, "why": f"it couldn't be copied: {error}"}
+            return Fix.RESTART, {**guess, "why": f"it couldn't be copied: {error}"}, None
         with self._spare_lock:
-            result = self._rehearsing(self.service, snapshot, self._spare)
+            stage = self._stage(self.service, snapshot, self._spare)
+            result = rehearse(stage)
+            advice = None
+            if result.reproduced and result.chosen is None and self._advisor is not None:
+                broken = Broken.from_snapshot(self.service, found, snapshot)
+                self._guard.note(self.service.name, "no built-in fix works; asking the AI model")
+                try:
+                    advice = consult(stage, broken, self._advisor)
+                except RemoteError as error:
+                    self._guard.note(self.service.name, f"asking the AI model failed: {error}")
         if not result.reproduced:
-            return Fix.RESTART, {**guess, "why": "a copy of it works, so its files are fine"}
-        trials = [
+            return Fix.RESTART, {**guess, "why": "a copy of it works, so its files are fine"}, None
+        trials: list[dict[str, object]] = [
             {"fix": t.fix.value, "worked": t.worked, "seconds": t.seconds, "problem": t.problem}
             for t in result.trials
         ]
-        return result.chosen, {"rehearsed": True, "problem": found, "trials": trials}
+        evidence: dict[str, object] = {"rehearsed": True, "problem": found, "trials": trials}
+        if advice is None or advice.suggestion is None:
+            return result.chosen, evidence, None
+        trials.append({"fix": "edit_config", "worked": True, "seconds": advice.seconds})
+        evidence["ai_reason"] = advice.suggestion.reason
+        evidence["ai_failures"] = list(advice.failures)
+        return Fix.EDIT_CONFIG, evidence, advice.suggestion.edit
 
     def _leave_to_person(self, text: str) -> None:
         """Say so once, then do nothing until the server works again."""
@@ -218,6 +262,7 @@ def main() -> None:
     """Look after every server in the services file."""
     parser = argparse.ArgumentParser(description="Rehearse fixes and propose them to the guard.")
     parser.add_argument("guard", help="address, e.g. http://10.89.53.50:9100")
+    parser.add_argument("--model", help="address of an AI model, e.g. http://10.89.55.10:8080")
     args = parser.parse_args()
     services = load_services()
     guard = RemoteGuard(args.guard, read_key("propose"))
@@ -231,6 +276,7 @@ def main() -> None:
                 RemoteServer(service.twin, rehearse_key),
                 locks[service.twin],
                 guard,
+                advisor=Advisor(args.model) if args.model else None,
             ).run,
             name=service.name,
         )

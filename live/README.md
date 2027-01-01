@@ -9,13 +9,15 @@ When a server fails, SentinelOps doesn't guess the cause:
 1. The **responder** notices that the server gives wrong answers, or none.
 2. It copies the broken server to a **spare** one and checks that the copy
    fails too.
-3. It tries its fixes on the copy, gentlest first, until one works.
+3. It tries its fixes on the copy, gentlest first, until one works. If none
+   does, it can ask a small **AI model** on the same machine which config line
+   is wrong, and tries its suggestions the same way.
 4. It proposes that fix, with what it saw, and a person approves or rejects it.
 5. The **guard** carries it out on the real server, watches it, and undoes the
    fix if it didn't help.
 
 It is a test lab, not a production system. The containers share one machine and
-its clock, and nothing here copies hardware faults. No AI model is involved yet.
+its clock, and nothing here copies hardware faults.
 
 ## Run it
 
@@ -58,10 +60,74 @@ Stop and remove everything. `-v` also removes the guard's log:
 docker compose -f live/compose.yaml down -v
 ```
 
+## Add the AI model (optional)
+
+Without it, a failure that no built-in fix repairs goes to a person. The model
+is [Qwen2.5-Coder-1.5B](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF)
+(Apache 2.0, a 1.1 GB download), run by llama.cpp on the processor. Save
+`qwen2.5-coder-1.5b-instruct-q4_k_m.gguf` in `live/models/`, then:
+
+```bash
+docker compose -f live/compose.yaml --profile ai up -d --build
+docker compose -f live/compose.yaml exec web-1 sabotage old_mistake
+```
+
+`old_mistake` breaks the good copy as well, so none of the built-in fixes helps.
+After one or two minutes, `ops list` shows a change like this:
+
+```
+#1 web-1: edit_config [waiting]
+   problem: connection refused
+   on a copy, restart didn't help (connection refused)
+   on a copy, restore_config didn't help (connection refused)
+   on a copy, restore_data didn't help (connection refused)
+   on a copy, edit_config worked in 0.5s
+   suggested by AI: change line 15 of nginx.conf
+   -         listen 8008;
+   + listen 8080;
+   its reason, which nobody checked: ...
+```
+
+What keeps it in check:
+
+- It can only suggest replacing one line of a config file, never a command. It
+  has no internet and no keys.
+- The new line must match a list of safe settings in `edits.py`. The model, the
+  guard and the server's helper each apply that list. It rules out settings that
+  run programs, publish other folders or let in other users.
+- Like every fix, it has to work on a copy, be approved, and keep the real
+  server healthy, or it is undone.
+- It reads logs and configs that an attacker may have written, so its reason is
+  shown as unchecked.
+
+### How good it is
+
+On 2026-12-31, the model got 15 config mistakes it had not been tuned on, each
+once. It **repaired 8 of 15**: 4 of 5 for DNS, 2 of 5 for the website and 2 of 5
+for the database.
+
+It found a ninth change that worked on the copy but would have failed on the
+real server, because it only let in the machine that runs the rehearsal. The
+list of safe settings now rules that out. Another miss was ours: a running
+database on the wrong port couldn't be copied. That is fixed too. The result
+above is from before both fixes (commit `63c65a0`) and hasn't been measured
+again, because these 15 cases are no longer unseen.
+
+Keep in mind that the mistakes are single wrong lines in short files, we wrote
+them ourselves, and the list of safe settings already narrows down what the model
+can write. `cases.toml` has them all. To run the 6 practice cases again:
+
+```bash
+docker compose -f live/compose.yaml --profile ai stop responder
+docker compose -f live/compose.yaml --profile ai run --rm --no-deps -T responder \
+  python -m sentinelops.live.bench dev < live/cases.toml
+```
+
 ## The rules the guard follows
 
-- It only touches servers listed in `services.toml`, and knows three fixes:
-  `restart`, `restore_config` and `restore_data`. The last two can be undone.
+- It only touches servers listed in `services.toml`, and knows four fixes:
+  `restart`, `restore_config`, `restore_data` and `edit_config`, the AI's
+  one-line change. All but the restart can be undone.
 - Nothing happens without an approval. It covers one exact fix, once, and has
   to come within five minutes.
 - It leaves a server alone that is healthy, or that changed since the rehearsal.
@@ -82,7 +148,8 @@ since then is lost. The proposal says so.
 - Each program only has the keys for its own job. The responder can look and
   propose, but holds no key that changes a real server or approves a fix.
 - Containers run without root, without extra privileges, on a read-only file
-  system and with memory limits. All fourteen together use about 700 MB.
+  system and with memory limits. Without the AI model they use about 700 MB
+  together; the model takes about 1 GB more.
 - No container can control Docker.
 
 The keys travel over plain HTTP inside the lab's own network. That would not be
@@ -90,7 +157,8 @@ good enough between real machines.
 
 ## Add a kind of server
 
-Add its start command to `kinds.py`, a check to `checks.py`, a good config and
+Add its start command to `kinds.py`, a check to `checks.py`, its safe settings to
+`edits.py`, a good config and
 data to `templates/`, and its servers to `services.toml`, plus a real and a
 spare container to `compose.yaml`. The responder, rehearsal and guard don't
 change.
@@ -103,6 +171,7 @@ change.
 | `services.toml` | The servers, and what a healthy one answers |
 | `templates/` | The good config and data of each kind of server |
 | `setup.py` | Makes the keys |
+| `cases.toml` | Config mistakes for measuring the AI model |
 | `drill.py` | Breaks everything in every way and reports what was repaired |
 | `dnsdist.conf`, `prometheus.yaml` | Load balancer and metrics config |
 
@@ -114,6 +183,8 @@ The programs are in `../src/sentinelops/live/`:
 | `responder.py`, `rehearsal.py` | Notice a failure, try fixes on a copy, propose one |
 | `guard.py`, `ops.py` | Apply the rules and approved fixes; the operator's command |
 | `kinds.py`, `checks.py`, `services.py` | What the servers are and when they are healthy |
+| `advisor.py`, `edits.py` | Ask the AI model; the list of changes it may suggest |
+| `bench.py` | Measures the AI model on spare servers |
 | `sabotage.py` | Breaks a server |
 | `traffic.py` | Sends DNS queries and checks every answer |
 | `observe.py`, `watch.py` | Run the simulator's rules on real metrics, in watch-only mode |
@@ -150,5 +221,4 @@ without a rehearsal.
 
 Read this as "the parts work together", not as a success rate: the three fixes
 were built with these faults in mind, each was tried once, and a server only had
-to stay healthy for 5 seconds. Undoing a fix is covered by unit tests, but
-wasn't needed in this run.
+to stay healthy for 5 seconds.

@@ -15,6 +15,8 @@ The rules:
 * a server that is healthy, or that has changed since the fix was rehearsed, is
   left alone;
 * a fix that wasn't rehearsed can only be a restart, which changes no files;
+* a config edit suggested by the AI model must pass the rules in
+  :mod:`~sentinelops.live.edits`, whoever says it is fine;
 * a server has one proposal at a time: a newer one replaces one still waiting;
 * one fix at a time, and at most :data:`MAX_FIXES` per server per hour;
 * after ``stop``, no new fix starts until ``resume``. One already under way is
@@ -37,6 +39,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Protocol
 
+from sentinelops.live.edits import Edit
 from sentinelops.live.kinds import Fix
 from sentinelops.live.rehearsal import RemoteServer
 from sentinelops.live.rpc import Handler, RemoteError, read_key
@@ -77,7 +80,7 @@ _CARRIED_OUT = (Status.RUNNING, Status.FIXED, Status.UNDONE, Status.FAILED, Stat
 class Repairable(Protocol):
     """What the guard needs from a server's helper."""
 
-    def fix(self, fix: Fix, fingerprint: str | None = None) -> None:
+    def fix(self, fix: Fix, fingerprint: str | None = None, edit: Edit | None = None) -> None:
         """Carry out a fix."""
         ...
 
@@ -90,7 +93,7 @@ _TABLES = """
 CREATE TABLE IF NOT EXISTS proposals (
     id INTEGER PRIMARY KEY, made REAL NOT NULL, service TEXT NOT NULL, fix TEXT NOT NULL,
     fingerprint TEXT NOT NULL, evidence TEXT NOT NULL, status TEXT NOT NULL,
-    started REAL, detail TEXT NOT NULL DEFAULT ''
+    started REAL, detail TEXT NOT NULL DEFAULT '', edit TEXT NOT NULL DEFAULT 'null'
 );
 CREATE TABLE IF NOT EXISTS log (
     id INTEGER PRIMARY KEY, time REAL NOT NULL, service TEXT, proposal INTEGER, text TEXT NOT NULL
@@ -135,6 +138,9 @@ class Guard:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA synchronous = FULL")
         self._db.executescript(_TABLES)
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(proposals)")}
+        if "edit" not in columns:  # a record made before edits existed
+            self._db.execute("ALTER TABLE proposals ADD COLUMN edit TEXT NOT NULL DEFAULT 'null'")
         for row in self._rows(Status.RUNNING):
             note = "the guard stopped during this fix, so check the server; it won't be repeated"
             self._finish(row["id"], Status.INTERRUPTED, note)
@@ -201,7 +207,12 @@ class Guard:
             return {
                 "stopped": self.stopped,
                 "proposals": [
-                    {**dict(row), "evidence": json.loads(row["evidence"])} for row in proposals
+                    {
+                        **dict(row),
+                        "evidence": json.loads(row["evidence"]),
+                        "edit": json.loads(row["edit"]),
+                    }
+                    for row in proposals
                 ][::-1],
                 "log": [dict(row) for row in log][::-1],
             }
@@ -218,7 +229,14 @@ class Guard:
 
     # ------------------------------------------------------------------ deciding
 
-    def propose(self, service: str, fix: str, fingerprint: str, evidence: dict[str, object]) -> int:
+    def propose(
+        self,
+        service: str,
+        fix: str,
+        fingerprint: str,
+        evidence: dict[str, object],
+        edit: object = None,
+    ) -> int:
         """File a proposal and return its number. It waits for a person.
 
         Raises:
@@ -232,6 +250,13 @@ class Guard:
             raise RemoteError(400, "a proposal must say which state of the server it is for")
         if evidence.get("rehearsed") is not True and fix != Fix.RESTART:
             raise RemoteError(403, "only a restart may be proposed without a rehearsal")
+        if (fix == Fix.EDIT_CONFIG) != (edit is not None):
+            raise RemoteError(400, "an edit goes with edit_config, and only with it")
+        if edit is not None:
+            try:
+                Edit.parse(edit).check(self._services[service].kind)
+            except ValueError as error:
+                raise RemoteError(403, f"this edit is not allowed: {error}") from error
         if self._services[service].problem() is None:
             raise RemoteError(409, f"{service} is healthy")
         with self._lock:
@@ -244,9 +269,17 @@ class Guard:
             for row in self._rows(Status.WAITING, service=service):
                 self._finish(row["id"], Status.CANCELLED, "replaced by a newer proposal")
             number = self._db.execute(
-                "INSERT INTO proposals (made, service, fix, fingerprint, evidence, status)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (self._clock(), service, fix, fingerprint, json.dumps(evidence), Status.WAITING),
+                "INSERT INTO proposals (made, service, fix, fingerprint, evidence, edit, status)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self._clock(),
+                    service,
+                    fix,
+                    fingerprint,
+                    json.dumps(evidence),
+                    json.dumps(edit),
+                    Status.WAITING,
+                ),
             ).lastrowid
             assert number is not None
             self.note(f"{fix}: waiting for approval", service, number)
@@ -328,6 +361,8 @@ class Guard:
             return False
         number, name = int(approved[0]["id"]), str(approved[0]["service"])
         fix, fingerprint = Fix(approved[0]["fix"]), str(approved[0]["fingerprint"])
+        wanted = json.loads(approved[0]["edit"])
+        edit = None if wanted is None else Edit.parse(wanted)
         service = self._services.get(name)
         if service is None:
             self._finish(number, Status.CANCELLED, "this server is no longer looked after")
@@ -346,7 +381,7 @@ class Guard:
             )
         helper = self._connect(service)
         try:
-            helper.fix(fix, fingerprint)
+            helper.fix(fix, fingerprint, edit)
         except RemoteError as error:
             if error.status == 409:
                 self._finish(number, Status.CANCELLED, str(error))
@@ -424,6 +459,7 @@ class _Api(Handler):
                 str(wanted["fix"]),
                 str(wanted["fingerprint"]),
                 dict(wanted["evidence"]),
+                wanted.get("edit"),
             )
             return json.dumps({"id": number}).encode()
         self.require(self.operator_key)

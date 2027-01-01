@@ -308,7 +308,8 @@ minute and a half, most of it fitting the SentinelOps models.
 Everything above runs in the simulator. [`live/`](live/README.md) is the next
 step: real DNS, web and database servers in containers on one machine, which
 are broken on purpose. Each fix is rehearsed on a copy of the broken server,
-then waits for a person's approval. The agents above aren't connected to it yet,
+then waits for a person's approval. If no
+built-in fix works, a small AI model on the same machine suggests one. The agents above aren't connected to it yet,
 apart from the rules, which only watch. The version submitted for COMP 3106 is
 tagged `course-final`.
 

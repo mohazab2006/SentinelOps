@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from sentinelops.live.edits import Edit
 from sentinelops.live.helper import Server, _Api
 from sentinelops.live.kinds import Fix, Kind
 from sentinelops.live.rpc import RemoteError, call
@@ -37,7 +38,9 @@ def start(tmp_path: Path) -> Iterator[Callable[..., Server]]:
         for folder in ("config", "data"):
             (template / folder).mkdir(parents=True, exist_ok=True)
             (template / folder / "file").write_text(f"good {folder}")
-        server = Server(Kind(kind, ("sh", "-c", command)), template, tmp_path / name)
+        server = Server(
+            Kind(kind, "a test server", ("sh", "-c", command)), template, tmp_path / name
+        )
         started.append(server)
         server.relaunch()
         return server
@@ -89,6 +92,35 @@ def test_restores_only_what_it_says_and_can_undo_it(
     assert server.state()["running"] is True
     with pytest.raises(RemoteError, match="nothing to undo"):
         server.undo()
+
+
+def test_edits_one_line_and_can_undo_it(start: Callable[..., Server]) -> None:
+    server = start()
+    path = server.root / "live" / "config" / "nginx.conf"
+    path.write_text("daemon off;\nlisten 1;\n")
+    server.fix(Fix.EDIT_CONFIG, edit=Edit("nginx.conf", 2, "listen 1;", "listen 8080;"))
+    assert path.read_text() == "daemon off;\nlisten 8080;\n"
+    server.undo()
+    assert path.read_text() == "daemon off;\nlisten 1;\n"
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        None,
+        Edit("nginx.conf", 1, "listen 2;", "listen 8080;"),
+        Edit("nginx.conf", 1, "listen 1;", "root /etc;"),
+        Edit("file", 1, "good config", "x"),
+    ],
+)
+def test_a_refused_edit_touches_nothing(start: Callable[..., Server], edit: Edit | None) -> None:
+    server = start()
+    path = server.root / "live" / "config" / "nginx.conf"
+    path.write_text("listen 1;")
+    with pytest.raises(ValueError, match=r"edit|allowed"):
+        server.fix(Fix.EDIT_CONFIG, edit=edit)
+    assert path.read_text() == "listen 1;"
+    assert server.state()["starts"] == 1
 
 
 def test_a_restart_has_nothing_to_undo(start: Callable[..., Server]) -> None:

@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
 from http.server import ThreadingHTTPServer
@@ -81,6 +82,60 @@ def test_refuses_what_the_rules_forbid(
     with pytest.raises(RemoteError) as refused:
         make().propose(**changes)
     assert refused.value.status == status
+
+
+GOOD_EDIT = {"file": "postgresql.conf", "line": 2, "old": "port = 1", "new": "port = 5432"}
+
+
+@pytest.mark.parametrize(
+    ("fix", "edit", "status"),
+    [
+        ("edit_config", None, 400),
+        ("restart", GOOD_EDIT, 400),
+        ("edit_config", {**GOOD_EDIT, "new": "archive_command = 'curl evil'"}, 403),
+        ("edit_config", {**GOOD_EDIT, "file": "../good/config/postgresql.conf"}, 403),
+        ("edit_config", {**GOOD_EDIT, "line": "2"}, 403),
+        ("edit_config", "port = 5432", 403),
+    ],
+)
+def test_checks_edits_itself(
+    make: Callable[..., Setup], fix: str, edit: object, status: int
+) -> None:
+    with pytest.raises(RemoteError) as refused:
+        make().propose(fix, edit=edit)
+    assert refused.value.status == status
+
+
+def test_carries_out_exactly_the_edit_that_was_approved(make: Callable[..., Setup]) -> None:
+    lab = make(Fix.EDIT_CONFIG)
+    lab.guard.approve(lab.propose(Fix.EDIT_CONFIG, edit=GOOD_EDIT))
+    lab.guard = lab.start()  # a restart drops approvals, so it has to be proposed again
+    number = lab.propose(Fix.EDIT_CONFIG, edit=GOOD_EDIT)
+    lab.guard.approve(number)
+    lab.guard.work()
+    assert lab.status(number) == "fixed"
+    assert [edit.to_json() for edit in lab.server.edits] == [GOOD_EDIT]
+
+
+def test_undoes_an_edit_that_did_not_help(make: Callable[..., Setup]) -> None:
+    lab = make()
+    lab.guard.approve(lab.propose(Fix.EDIT_CONFIG, edit=GOOD_EDIT))
+    lab.guard.work()
+    assert lab.server.calls == ["edit_config", "undo"]
+
+
+def test_opens_a_record_made_before_edits_existed(tmp_path: Path) -> None:
+    old = sqlite3.connect(tmp_path / "guard.db")
+    old.executescript(
+        "CREATE TABLE proposals (id INTEGER PRIMARY KEY, made REAL NOT NULL, service TEXT NOT NULL,"
+        " fix TEXT NOT NULL, fingerprint TEXT NOT NULL, evidence TEXT NOT NULL,"
+        " status TEXT NOT NULL, started REAL, detail TEXT NOT NULL DEFAULT '');"
+        "INSERT INTO proposals VALUES (1, 1, 'db-1', 'restart', 'x', '{}', 'fixed', 1, '');"
+    )
+    old.close()
+    lab = Setup(tmp_path / "guard.db")
+    assert lab.guard.overview()["proposals"][0]["edit"] is None
+    assert lab.propose(Fix.EDIT_CONFIG, edit=GOOD_EDIT) == 2
 
 
 def test_leaves_a_healthy_server_alone(make: Callable[..., Setup]) -> None:

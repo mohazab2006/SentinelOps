@@ -160,6 +160,51 @@ def test_repairs_every_kind_of_server_once_approved(lab: None) -> None:
     ]
 
 
+PROPOSE = """
+import json, sys
+from sentinelops.live.edits import Edit
+from sentinelops.live.kinds import Fix
+from sentinelops.live.rehearsal import RemoteServer
+from sentinelops.live.responder import RemoteGuard
+from sentinelops.live.rpc import read_key
+state = RemoteServer("10.89.53.41", read_key("read")).state()
+guard = RemoteGuard("http://10.89.53.50:9100", read_key("propose"))
+edit = Edit.parse(json.loads(sys.argv[1]))
+evidence = {"rehearsed": True, "trials": []}
+print(guard.propose("web-1", Fix.EDIT_CONFIG, state["fingerprint"], evidence, edit))
+"""
+
+
+def _carry_out_edit(line: int, new: str) -> str:
+    """Propose an edit as the responder would after asking the AI, approve it, await the result."""
+    edit = json.dumps(
+        {"file": "nginx.conf", "line": line, "old": "        listen 8008;", "new": new}
+    )
+    number = _compose("exec", "-T", "responder", "python", "-c", PROPOSE, edit).strip()
+    _compose("exec", "-T", "guard", "ops", "approve", number)
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        overview = json.loads(_compose("exec", "-T", "guard", "ops", "list", "--json"))
+        status = next(p["status"] for p in overview["proposals"] if p["id"] == int(number))
+        if status not in ("waiting", "approved", "running"):
+            return str(status)
+        time.sleep(1)
+    raise AssertionError("the guard never finished")
+
+
+def test_edits_a_real_server_and_undoes_an_edit_that_does_not_help(lab: None) -> None:
+    config = ("exec", "-T", "web-1", "cat", "/srv/live/config/nginx.conf")
+    good = _compose(*config)
+    line = next(n for n, text in enumerate(good.splitlines(), 1) if "listen 8080" in text)
+    _compose("exec", "-T", "web-1", "sabotage", "old_mistake")
+    _wait_for_seconds(2)
+    broken = _compose(*config)
+    assert _carry_out_edit(line, "        listen 8009;") == "undone"
+    assert _compose(*config) == broken
+    assert _carry_out_edit(line, "        listen 8080;") == "fixed"
+    assert _compose(*config) == good
+
+
 def _can_connect(container: str, host: str, port: int) -> bool:
     code = f"import socket; socket.create_connection(('{host}', {port}), 2)"
     done = subprocess.run(

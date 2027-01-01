@@ -33,3 +33,6 @@ Thumbs.db
 
 # Keys of the lab, made by live/setup.py
 live/secrets/
+
+# Downloaded AI models
+live/models/

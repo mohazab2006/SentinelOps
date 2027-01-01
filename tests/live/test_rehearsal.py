@@ -1,30 +1,32 @@
 import pytest
 from fakes import Clock, FakeServer, FakeService
 
+from sentinelops.live.advisor import Broken, Suggestion
+from sentinelops.live.edits import Edit
 from sentinelops.live.kinds import Fix
-from sentinelops.live.rehearsal import Rehearsal, rehearse
+from sentinelops.live.rehearsal import Rehearsal, Stage, consult, rehearse
 from sentinelops.live.rpc import RemoteError
 
 
 def _rehearse(spare: FakeServer, clock: Clock | None = None) -> Rehearsal:
     clock = clock or Clock()
     service = FakeService(FakeServer(), spare)
-    return rehearse(service, b"snapshot", spare, clock=clock, sleep=clock.sleep)
+    return rehearse(Stage(service, b"snapshot", spare, clock=clock, sleep=clock.sleep))
 
 
 @pytest.mark.parametrize(
     ("cures", "chosen", "calls"),
     [
-        (tuple(Fix), Fix.RESTART, ["load", "restart"]),
+        (tuple(Fix), Fix.RESTART, ["load", "load", "restart"]),
         (
             (Fix.RESTORE_CONFIG,),
             Fix.RESTORE_CONFIG,
-            ["load", "restart", "load", "restore_config"],
+            ["load", "load", "restart", "load", "restore_config"],
         ),
         (
             (Fix.RESTORE_DATA,),
             Fix.RESTORE_DATA,
-            ["load", "restart", "load", "restore_config", "load", "restore_data"],
+            ["load", "load", "restart", "load", "restore_config", "load", "restore_data"],
         ),
     ],
 )
@@ -73,3 +75,22 @@ def test_a_fix_the_spare_refuses_did_not_work() -> None:
     spare = FakeServer()
     spare.refuse = RemoteError(500, "disk full")
     assert [trial.problem for trial in _rehearse(spare).trials] == ["disk full"] * 3
+
+
+def test_counts_every_answer_of_the_model_even_useless_ones() -> None:
+    clock, spare = Clock(), FakeServer()
+    spare.right_line = "port = 5432"
+    service = FakeService(FakeServer(), spare)
+    answers = iter([None, "port = 2", "port = 2", "port = 5432"])
+
+    class Model:
+        def suggest(self, *_: object) -> Suggestion:
+            line = next(answers)
+            if line is None:
+                raise ValueError("cut off")
+            return Suggestion(Edit("postgresql.conf", 1, "port = 1", line), "")
+
+    stage = Stage(service, b"", spare, clock=clock, sleep=clock.sleep)
+    advice = consult(stage, Broken(service, "no answer", {}, (), ()), Model())
+    assert advice.suggestion is not None
+    assert (advice.answers, len(advice.failures)) == (4, 1)

@@ -81,8 +81,24 @@ def crash_on_bad_config(kind: str) -> None:
     crash(kind)
 
 
+def old_mistake(kind: str) -> None:
+    """Deploy a config with a mistake that is in the good copy as well.
+
+    So neither a restart nor the good copy helps: this one has to be understood.
+    """
+    name, old, new = {
+        "dns": ("Corefile", "lab.test.zone", "lab.tset.zone"),
+        "web": ("nginx.conf", "listen 8080;", "listen 8008;"),
+        "db": ("postgresql.conf", "shared_buffers = 16MB", "shared_buffers = 16QB"),
+    }[kind]
+    for copy in ("good", "live"):
+        _edit(ROOT / copy / "config" / name, old, new)
+    _relaunch()
+
+
 FAULTS: dict[str, Callable[[str], None]] = {
-    fault.__name__: fault for fault in (crash, hang, bad_config, bad_data, crash_on_bad_config)
+    fault.__name__: fault
+    for fault in (crash, hang, bad_config, bad_data, crash_on_bad_config, old_mistake)
 }
 
 
