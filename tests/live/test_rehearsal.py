@@ -2,29 +2,29 @@ import pytest
 from fakes import Clock, FakeServer, FakeService
 
 from sentinelops.live.kinds import Fix
-from sentinelops.live.rehearsal import Rehearsal, rehearse
+from sentinelops.live.rehearsal import Rehearsal, Stage, rehearse
 from sentinelops.live.rpc import RemoteError
 
 
 def _rehearse(spare: FakeServer, clock: Clock | None = None) -> Rehearsal:
     clock = clock or Clock()
     service = FakeService(FakeServer(), spare)
-    return rehearse(service, b"snapshot", spare, clock=clock, sleep=clock.sleep)
+    return rehearse(Stage(service, b"snapshot", spare, clock=clock, sleep=clock.sleep))
 
 
 @pytest.mark.parametrize(
     ("cures", "chosen", "calls"),
     [
-        (tuple(Fix), Fix.RESTART, ["load", "restart"]),
+        (tuple(Fix), Fix.RESTART, ["load", "load", "restart"]),
         (
             (Fix.RESTORE_CONFIG,),
             Fix.RESTORE_CONFIG,
-            ["load", "restart", "load", "restore_config"],
+            ["load", "load", "restart", "load", "restore_config"],
         ),
         (
             (Fix.RESTORE_DATA,),
             Fix.RESTORE_DATA,
-            ["load", "restart", "load", "restore_config", "load", "restore_data"],
+            ["load", "load", "restart", "load", "restore_config", "load", "restore_data"],
         ),
     ],
 )

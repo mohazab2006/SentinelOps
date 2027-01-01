@@ -104,7 +104,13 @@ services:
   responder:
     <<: *locked-down
     image: sentinelops-lab
-    command: [python, -m, sentinelops.live.responder, "http://10.89.53.50:9100"]
+    command:
+      - python
+      - -m
+      - sentinelops.live.responder
+      - http://10.89.53.50:9100
+      - --model
+      - http://10.89.55.10:8080
     init: true
     secrets: [read, twin, propose]
     tmpfs: ["/tmp:mode=1777,size=8m"]
@@ -113,6 +119,29 @@ services:
     networks:
       lab: { ipv4_address: 10.89.53.51 }
       rehearsal: { ipv4_address: 10.89.54.51 }
+      ai: { ipv4_address: 10.89.55.51 }
+  # Optional: start it with "--profile ai". Without it, failures that need it go to a person.
+  model:
+    <<: *locked-down
+    profiles: [ai]
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:70418097fb0c345b461a32359a2ac0273e7bf455180037ee4ebc0952dbe220c2
+    user: "10001"
+    command:
+      - --model
+      - /models/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf
+      - --host
+      - 0.0.0.0
+      - --ctx-size
+      - "4096"
+      - --parallel
+      - "1"
+      - --threads
+      - "6"
+      - --no-webui
+    volumes: ["./models:/models:ro"]
+    tmpfs: ["/tmp:mode=1777,size=16m"]
+    mem_limit: 2g
+    networks: { ai: { ipv4_address: 10.89.55.10 } }
 
   # ---------------------------------------------------------------- traffic and metrics
   balancer:
@@ -182,3 +211,7 @@ networks:
     internal: true
     ipam:
       config: [{ subnet: 10.89.54.0/24 }]
+  ai:
+    internal: true
+    ipam:
+      config: [{ subnet: 10.89.55.0/24 }]

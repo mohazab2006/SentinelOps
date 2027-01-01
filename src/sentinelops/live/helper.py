@@ -1,6 +1,6 @@
 """The helper that runs beside each server and carries out a few fixed commands.
 
-It is the only way to change a server from outside, and it knows three fixes
+It is the only way to change a server from outside, and it knows a few fixes
 (:class:`~sentinelops.live.kinds.Fix`), not a shell. It starts the server and
 stays up when the server dies, as a real host does. It never repairs anything by
 itself.
@@ -33,6 +33,7 @@ from collections import deque
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from sentinelops.live.edits import Edit
 from sentinelops.live.kinds import KINDS, ROOT, Fix, Kind
 from sentinelops.live.rpc import Handler, RemoteError, read_key
 
@@ -201,23 +202,36 @@ class Server:
 
     # ------------------------------------------------------------------ fixes
 
-    def fix(self, fix: Fix, fingerprint: str | None = None) -> None:
+    def fix(self, fix: Fix, fingerprint: str | None = None, edit: Edit | None = None) -> None:
         """Carry out ``fix``.
 
         Args:
             fix: What to do.
             fingerprint: If given, the state the server must still be in.
+            edit: The change, for :attr:`~sentinelops.live.kinds.Fix.EDIT_CONFIG` only.
 
         Raises:
             RemoteError: If the server has changed since ``fingerprint``.
+            ValueError: If the edit is missing, not allowed or doesn't fit the file.
         """
+        if (fix is Fix.EDIT_CONFIG) != (edit is not None):
+            raise ValueError("an edit goes with edit_config, and only with it")
         with self._lock:
             if fingerprint is not None and fingerprint != self.state()["fingerprint"]:
                 raise RemoteError(409, "the server has changed since this fix was rehearsed")
+            edited = None
+            if edit is not None:
+                edit.check(self.kind.name)
+                path = self.root / "live" / "config" / edit.file
+                edited = edit.apply(path.read_text())  # refused before anything is touched
             self._stop()
             self._undo = None
             shutil.rmtree(self.root / "undo", ignore_errors=True)
-            if fix is not Fix.RESTART:
+            if edited is not None:
+                _replace(self.root / "live" / "config", self.root / "undo")
+                path.write_text(edited)
+                self._undo = fix
+            elif fix is not Fix.RESTART:
                 folder = _folder(fix)
                 shutil.move(self.root / "live" / folder, self.root / "undo")
                 _replace(self.root / "good" / folder, self.root / "live" / folder)
@@ -249,7 +263,7 @@ class Server:
 
 
 def _folder(fix: Fix) -> str:
-    return "config" if fix is Fix.RESTORE_CONFIG else "data"
+    return "data" if fix is Fix.RESTORE_DATA else "config"
 
 
 def _replace(source: Path, target: Path) -> None:
@@ -286,7 +300,12 @@ class _Api(Handler):
                 return self.server_state.snapshot()
             case "POST", "/fix":
                 wanted = json.loads(body)
-                self.server_state.fix(Fix(wanted["fix"]), wanted.get("fingerprint"))
+                edit = wanted.get("edit")
+                self.server_state.fix(
+                    Fix(wanted["fix"]),
+                    wanted.get("fingerprint"),
+                    None if edit is None else Edit.parse(edit),
+                )
             case "POST", "/undo":
                 self.server_state.undo()
             case "POST", "/load" if self.spare:

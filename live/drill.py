@@ -19,8 +19,9 @@ from pathlib import Path
 COMPOSE = ["docker", "compose", "-f", str(Path(__file__).parent / "compose.yaml")]
 SERVERS = ("dns-1", "web-1", "db-1")
 FAULTS = ("crash", "hang", "bad_config", "bad_data", "crash_on_bad_config")
+NEEDS_AI = ("old_mistake",)
 OPEN = ("waiting", "approved", "running")
-LIMIT = 150
+LIMIT = 300
 
 
 def compose(*args: str) -> str:
@@ -63,6 +64,7 @@ def drill(server: str, fault: str) -> dict:
         "rehearsed": bool(last and last["evidence"]["rehearsed"]),
         "tried": [t["fix"] for t in (last["evidence"].get("trials", []) if last else [])],
         "repaired": bool(last and last["status"] == "fixed"),
+        "edit": last["edit"] if last else None,
         "seconds_to_proposal": round(proposed - start, 1) if proposed else None,
         "seconds_total": round(time.time() - start, 1),
     }
@@ -72,7 +74,7 @@ def main() -> None:
     """Run the drill on each server at the same time and print a line per fault."""
     parser = argparse.ArgumentParser(description="Break every server in every known way.")
     parser.add_argument("--servers", nargs="+", choices=SERVERS, default=SERVERS)
-    parser.add_argument("--faults", nargs="+", choices=FAULTS, default=FAULTS)
+    parser.add_argument("--faults", nargs="+", choices=FAULTS + NEEDS_AI, default=FAULTS)
     args = parser.parse_args()
     results: list[dict] = []
 

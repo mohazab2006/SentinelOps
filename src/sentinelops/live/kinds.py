@@ -24,7 +24,7 @@ ROOT = Path("/srv")
 
 
 class Fix(StrEnum):
-    """The fixes that exist, from least to most drastic. Nothing else can be asked for."""
+    """The fixes that exist. Nothing else can be asked for."""
 
     RESTART = "restart"
     """Start the process again. Changes no file."""
@@ -35,6 +35,13 @@ class Fix(StrEnum):
     RESTORE_DATA = "restore_data"
     """Put back the good data and restart. Newer data is lost unless this is undone."""
 
+    EDIT_CONFIG = "edit_config"
+    """Change one line of the config, as an AI model suggested, and restart. Can be undone."""
+
+
+BUILT_IN = (Fix.RESTART, Fix.RESTORE_CONFIG, Fix.RESTORE_DATA)
+"""The fixes that need no suggestion, from least to most drastic."""
+
 
 @dataclass(frozen=True, slots=True)
 class Kind:
@@ -42,6 +49,7 @@ class Kind:
 
     Attributes:
         name: Short name, used in the services file.
+        about: What software it is, for the AI model.
         command: How to run it in the foreground.
         stop_signal: What asks it to stop at once but cleanly.
         data_is_fixed: Whether its data only changes when someone changes it.
@@ -52,6 +60,7 @@ class Kind:
     """
 
     name: str
+    about: str
     command: tuple[str, ...]
     stop_signal: signal.Signals = signal.SIGTERM
     data_is_fixed: bool = True
@@ -62,10 +71,17 @@ KINDS: Mapping[str, Kind] = MappingProxyType(
     {
         kind.name: kind
         for kind in (
-            Kind("dns", ("coredns", "-conf", f"{ROOT}/live/config/Corefile")),
-            Kind("web", ("nginx", "-e", "stderr", "-c", f"{ROOT}/live/config/nginx.conf")),
+            Kind(
+                "dns", "CoreDNS, a DNS server", ("coredns", "-conf", f"{ROOT}/live/config/Corefile")
+            ),
+            Kind(
+                "web",
+                "nginx, a web server",
+                ("nginx", "-e", "stderr", "-c", f"{ROOT}/live/config/nginx.conf"),
+            ),
             Kind(
                 "db",
+                "PostgreSQL 17, a database",
                 (
                     "postgres",
                     "-D",

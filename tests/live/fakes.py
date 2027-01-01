@@ -1,5 +1,6 @@
 """Stand-ins for servers and time, shared by the lab's unit tests."""
 
+from sentinelops.live.edits import Edit
 from sentinelops.live.kinds import Fix
 from sentinelops.live.rpc import RemoteError
 from sentinelops.live.services import Service
@@ -27,6 +28,8 @@ class FakeServer:
         self.cures = cures
         self.broken = broken
         self.calls: list[str] = []
+        self.edits: list[Edit | None] = []
+        self.right_line: str | None = None
         self.refuse: RemoteError | None = None
         self.fingerprint = "as rehearsed"
 
@@ -34,13 +37,14 @@ class FakeServer:
         self.calls.append("load")
         self.broken = True
 
-    def fix(self, fix: Fix, fingerprint: str | None = None) -> None:
+    def fix(self, fix: Fix, fingerprint: str | None = None, edit: Edit | None = None) -> None:
         if self.refuse is not None:
             raise self.refuse
         if fingerprint is not None and fingerprint != self.fingerprint:
             raise RemoteError(409, "changed")
         self.calls.append(fix.value)
-        self.broken = fix not in self.cures
+        self.edits.append(edit)
+        self.broken = fix not in self.cures and (edit is None or edit.new != self.right_line)
 
     def undo(self) -> None:
         self.calls.append("undo")

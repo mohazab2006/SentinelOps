@@ -1,0 +1,150 @@
+# Config mistakes for testing the AI model. Each is made in the good copy too, so
+# no built-in fix can repair it. "dev" cases may be looked at while changing the
+# prompt. "test" cases are for the final measurement only.
+
+[[case]]
+split = "dev"
+kind = "dns"
+file = "Corefile"
+old = "lab.test.zone"
+new = "lab.tset.zone"
+
+[[case]]
+split = "dev"
+kind = "dns"
+file = "Corefile"
+old = "lab.test:5300 {"
+new = "lab.test:5301 {"
+
+[[case]]
+split = "dev"
+kind = "web"
+file = "nginx.conf"
+old = "listen 8080;"
+new = "listen 8008;"
+
+[[case]]
+split = "dev"
+kind = "web"
+file = "nginx.conf"
+old = "access_log off;"
+new = "access_log off"
+
+[[case]]
+split = "dev"
+kind = "db"
+file = "postgresql.conf"
+old = "shared_buffers = 16MB"
+new = "shared_buffers = 16QB"
+
+[[case]]
+split = "dev"
+kind = "db"
+file = "pg_hba.conf"
+old = "trust # users"
+new = "reject # users"
+
+[[case]]
+split = "test"
+kind = "dns"
+file = "Corefile"
+old = "lab.test:5300 {"
+new = "lab.tets:5300 {"
+
+[[case]]
+split = "test"
+kind = "dns"
+file = "Corefile"
+old = "file /srv/live/data/"
+new = "file /srv/live/zones/"
+
+[[case]]
+split = "test"
+kind = "dns"
+file = "Corefile"
+old = "prometheus :9153"
+new = "promethues :9153"
+
+[[case]]
+split = "test"
+kind = "dns"
+file = "Corefile"
+old = "    errors\n"
+new = "    errrors\n"
+
+[[case]]
+split = "test"
+kind = "dns"
+file = "Corefile"
+old = "lab.test:5300 {"
+new = "lab.test:53OO {"
+
+[[case]]
+split = "test"
+kind = "web"
+file = "nginx.conf"
+old = "root /srv/live/data;"
+new = "root /srv/live/html;"
+
+[[case]]
+split = "test"
+kind = "web"
+file = "nginx.conf"
+old = "worker_processes 1;"
+new = "worker_proceses 1;"
+
+[[case]]
+split = "test"
+kind = "web"
+file = "nginx.conf"
+old = "events { worker_connections 256; }"
+new = "events { worker_connections 256; "
+
+[[case]]
+split = "test"
+kind = "web"
+file = "nginx.conf"
+old = "proxy_temp_path /tmp/proxy;"
+new = "proxy_temp_path /var/cache/proxy;"
+
+[[case]]
+split = "test"
+kind = "web"
+file = "nginx.conf"
+old = "listen 8080;"
+new = "listen 80800;"
+
+[[case]]
+split = "test"
+kind = "db"
+file = "postgresql.conf"
+old = "port = 5432"
+new = "port = 5433"
+
+[[case]]
+split = "test"
+kind = "db"
+file = "postgresql.conf"
+old = "listen_addresses = '*'"
+new = "listen_addresses = 'localhost'"
+
+[[case]]
+split = "test"
+kind = "db"
+file = "postgresql.conf"
+old = "max_connections = 20"
+new = "max_conections = 20"
+
+[[case]]
+split = "test"
+kind = "db"
+file = "pg_hba.conf"
+old = "10.89.0.0/16"
+new = "10.98.0.0/16"
+
+[[case]]
+split = "test"
+kind = "db"
+file = "postgresql.conf"
+old = "hba_file = '/srv/live/config/pg_hba.conf'"
+new = "hba_file = '/srv/live/config/hba.conf'"

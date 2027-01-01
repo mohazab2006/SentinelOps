@@ -9,29 +9,47 @@ Fixes are tried from least to most drastic, each on a fresh copy, and the first
 one that works is chosen. A copy has the server's files but not its memory or
 its network, so a failure that lives there doesn't show on the copy. That is
 reported as "not reproduced", never as a success.
+
+If no built-in fix works, :func:`consult` asks an AI model for a change to the
+config and tries its suggestions the same way.
 """
 
 from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from sentinelops.live.advisor import Advisor, Broken, Suggestion
+from sentinelops.live.edits import Edit
 from sentinelops.live.helper import PORT
-from sentinelops.live.kinds import Fix
+from sentinelops.live.kinds import BUILT_IN, Fix
 from sentinelops.live.rpc import RemoteError, call
 from sentinelops.live.services import Service
 
 TRIAL_SECONDS = 12.0
 """How long a fix gets to make the copy healthy."""
 
+EDIT_TRIAL_SECONDS = 6.0
+"""The same for an edit. Shorter, because several may have to be tried."""
+
 REPRODUCE_SECONDS = 5.0
 """How long the copy gets to turn out healthy, which would mean the failure isn't in it."""
 
 STEADY = 3
 """Healthy looks in a row that count as working."""
+
+MAX_TRIALS = 6
+"""Suggestions of the AI model that are tried on a copy for one failure."""
+
+MAX_ANSWERS = 14
+"""Answers the AI model may give for one failure, including useless ones."""
+
+PER_LINE = 3
+"""Answers it may give about the same line."""
 
 PAUSE = 0.5
 """Seconds between two looks."""
@@ -44,7 +62,7 @@ class Spare(Protocol):
         """Become a fresh copy."""
         ...
 
-    def fix(self, fix: Fix) -> None:
+    def fix(self, fix: Fix, *, edit: Edit | None = None) -> None:
         """Try a fix."""
         ...
 
@@ -70,9 +88,13 @@ class RemoteServer:
         """Become a fresh copy."""
         call(f"{self._url}/load", self._key, snapshot, timeout=60)
 
-    def fix(self, fix: Fix, fingerprint: str | None = None) -> None:
+    def fix(self, fix: Fix, fingerprint: str | None = None, edit: Edit | None = None) -> None:
         """Carry out a fix, if the server is still in the state ``fingerprint`` names."""
-        wanted = {"fix": fix.value, "fingerprint": fingerprint}
+        wanted = {
+            "fix": fix.value,
+            "fingerprint": fingerprint,
+            "edit": None if edit is None else edit.to_json(),
+        }
         call(f"{self._url}/fix", self._key, json.dumps(wanted).encode(), timeout=60)
 
     def undo(self) -> None:
@@ -115,15 +137,8 @@ class Rehearsal:
         return next((trial.fix for trial in self.trials if trial.worked), None)
 
 
-def rehearse(
-    service: Service,
-    snapshot: bytes,
-    spare: Spare,
-    *,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
-) -> Rehearsal:
-    """Find the least drastic fix that works on a copy of ``service``.
+class Stage:
+    """A spare server on which fixes for one broken server are tried.
 
     Args:
         service: The broken server.
@@ -131,18 +146,50 @@ def rehearse(
         spare: The server to rehearse on; whatever it held is replaced.
         clock: Returns the time in seconds.
         sleep: Waits for some seconds.
-
-    Raises:
-        RemoteError: If the spare server can't be used.
     """
 
-    def settle(limit: float) -> tuple[bool, float, str | None]:
+    def __init__(
+        self,
+        service: Service,
+        snapshot: bytes,
+        spare: Spare,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Store the parts."""
+        self._service = service
+        self._snapshot = snapshot
+        self._spare = spare
+        self._clock = clock
+        self._sleep = sleep
+
+    def reproduces(self) -> bool:
+        """Whether a fresh copy fails like the real server."""
+        self._spare.load(self._snapshot)
+        healthy, _, _ = self._settle(REPRODUCE_SECONDS)
+        return not healthy
+
+    def attempt(self, fix: Fix, edit: Edit | None = None) -> Trial:
+        """Try one fix on a fresh copy."""
+        self._spare.load(self._snapshot)
+        try:
+            self._spare.fix(fix, edit=edit)
+        except RemoteError as error:
+            if error.status == 0:
+                raise  # the spare is gone, which says nothing about the fix
+            return Trial(fix, False, 0.0, str(error))
+        limit = TRIAL_SECONDS if edit is None else EDIT_TRIAL_SECONDS
+        worked, seconds, found = self._settle(limit)
+        return Trial(fix, worked, round(seconds, 1), found)
+
+    def _settle(self, limit: float) -> tuple[bool, float, str | None]:
         """Watch the copy until it is steadily healthy or ``limit`` seconds have passed."""
-        start = clock()
+        start = self._clock()
         streak, healthy_at = 0, 0.0
         while True:
-            found = service.problem(service.twin)
-            now = clock() - start
+            found = self._service.problem(self._service.twin)
+            now = self._clock() - start
             if found is None:
                 healthy_at = healthy_at if streak else now
                 streak += 1
@@ -152,23 +199,75 @@ def rehearse(
                 streak = 0
                 if now >= limit:
                     return False, now, found
-            sleep(PAUSE)
+            self._sleep(PAUSE)
 
-    spare.load(snapshot)
-    healthy, _, _ = settle(REPRODUCE_SECONDS)
-    if healthy:
+
+def rehearse(stage: Stage) -> Rehearsal:
+    """Find the least drastic built-in fix that works on a copy.
+
+    Raises:
+        RemoteError: If the spare server can't be used.
+    """
+    if not stage.reproduces():
         return Rehearsal(reproduced=False)
     trials: list[Trial] = []
-    for number, fix in enumerate(Fix):
-        if number:
-            spare.load(snapshot)
-        try:
-            spare.fix(fix)
-        except RemoteError as error:
-            trials.append(Trial(fix, False, 0.0, str(error)))
-            continue
-        worked, seconds, found = settle(TRIAL_SECONDS)
-        trials.append(Trial(fix, worked, round(seconds, 1), found))
-        if worked:
+    for fix in BUILT_IN:
+        trials.append(stage.attempt(fix))
+        if trials[-1].worked:
             break
     return Rehearsal(True, tuple(trials))
+
+
+@dataclass(frozen=True, slots=True)
+class Advice:
+    """How asking the AI model went.
+
+    Attributes:
+        suggestion: The first suggestion that worked on a copy, if any did.
+        seconds: How fast the copy was healthy with it.
+        failures: The suggestions before it, and why each was no good.
+    """
+
+    suggestion: Suggestion | None
+    seconds: float
+    failures: tuple[str, ...]
+
+
+def consult(stage: Stage, broken: Broken, advisor: Advisor) -> Advice:
+    """Ask the AI model for an edit until one works on a copy, or its tries run out.
+
+    Small models like to repeat themselves, so an answer that can't be tried
+    costs less than one that was, and a line is closed after :data:`PER_LINE` answers.
+
+    Raises:
+        RemoteError: If the model or the spare server can't be used.
+    """
+    failures: list[str] = []
+    seen: set[Edit] = set()
+    about: Counter[str] = Counter()
+    tried = 0
+    for number in range(MAX_ANSWERS):
+        closed = [line for line, answers in about.items() if answers >= PER_LINE]
+        try:
+            suggestion = advisor.suggest(broken, failures, number, closed)
+        except ValueError:
+            continue  # not an answer at all, so there is nothing to tell the model about it
+        edit = suggestion.edit
+        about[f"{edit.file}:{edit.line}"] += 1
+        if edit in seen:
+            continue
+        seen.add(edit)
+        what = f"{edit.file}:{edit.line} changed to {edit.new!r}"
+        try:
+            edit.check(broken.service.kind)
+        except ValueError as error:
+            failures.append(f"{what}: {error}")
+            continue
+        trial = stage.attempt(Fix.EDIT_CONFIG, edit)
+        if trial.worked:
+            return Advice(suggestion, trial.seconds, tuple(failures))
+        failures.append(f"{what}: {trial.problem}")
+        tried += 1
+        if tried >= MAX_TRIALS:
+            break
+    return Advice(None, 0.0, tuple(failures))

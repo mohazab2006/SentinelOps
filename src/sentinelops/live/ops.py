@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from typing import Any
 
@@ -30,11 +31,21 @@ def describe(proposal: dict[str, Any]) -> str:
             lines.append(f"   on a copy, {trial['fix']} {outcome}")
     else:
         lines.append(f"   NOT REHEARSED: {evidence.get('why', 'no reason given')}")
+    if (edit := proposal.get("edit")) is not None:
+        lines.append(f"   suggested by AI: change line {edit['line']} of {edit['file']}")
+        lines.append(f"   - {edit['old']}")
+        lines += [f"   + {line}" for line in edit["new"].split("\n")]
+        lines.append(f"   its reason, which nobody checked: {evidence.get('ai_reason', 'none')}")
+        if re.search(r"\btrust\b", edit["new"]):
+            lines.append("   WARNING: this lets users in without a password")
+        if failed := evidence.get("ai_failures"):
+            lines.append(f"   {len(failed)} other suggestions didn't work")
     if proposal["fix"] == "restore_data":
         lines.append("   WARNING: anything stored since the good copy was made will be lost")
     if proposal["detail"]:
         lines.append(f"   result: {proposal['detail']}")
-    return "\n".join(lines)
+    # Some of this text comes from a broken server or the AI: keep it from steering the terminal.
+    return "\n".join("".join(c if c.isprintable() else " " for c in line) for line in lines)
 
 
 def main() -> None:
