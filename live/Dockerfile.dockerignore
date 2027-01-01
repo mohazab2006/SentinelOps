@@ -1,0 +1,4 @@
+*
+!live/Corefile
+!live/lab.test.zone
+!src/sentinelops/live/*.py

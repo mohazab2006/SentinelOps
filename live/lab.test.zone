@@ -1,0 +1,8 @@
+$ORIGIN lab.test.
+$TTL 5
+@       IN SOA ns.lab.test. admin.lab.test. 1 3600 600 86400 5
+@       IN NS  ns.lab.test.
+ns      IN A   192.0.2.254
+health  IN A   192.0.2.250
+; 192.0.2.0/24 is reserved for documentation, so these addresses lead nowhere.
+$GENERATE 1-50 host-$ A 192.0.2.$
