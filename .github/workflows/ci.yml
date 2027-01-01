@@ -43,8 +43,17 @@ jobs:
       - name: Type-check
         run: uv run mypy
 
+      # Each file stays on one worker, so the models its tests share are fitted once.
+      # Files start in order, because by default the slowest one would start last.
+      # Coverage slows the tests down and is the same everywhere, so one job measures it.
       - name: Test
-        run: uv run pytest --cov --cov-report=term-missing
+        run: >-
+          uv run pytest -n auto --dist loadfile --no-loadscope-reorder
+          ${{ matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12' && '--cov --cov-report=term-missing' || '' }}
+        env:
+          # One thread per worker: otherwise every worker starts a thread per core.
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
 
   web:
     name: Type-check and build the web console
@@ -91,10 +100,9 @@ jobs:
 
   quickstart:
     # Installs the project from scratch and runs the README's own commands, so the
-    # README cannot drift from the code. Only runs once the normal checks pass.
+    # README cannot drift from the code.
     name: Quickstart from a clean install
     runs-on: ubuntu-latest
-    needs: [checks, web]
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
